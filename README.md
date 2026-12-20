@@ -131,6 +131,8 @@ cargo run -p uniffi-bindgen -- generate --library target/debug/libsquintly_ffi.d
 - **Read a photo** reads one from the phone's photos instead. It's available
   even without the camera.
 
+<img src="docs/screenshots/android-read-a-photo.png" alt="The app's camera view, with a reading saved from a photo below it" width="300">
+
 Each reading is appended, as a record, to `readings.jsonl` in the app's files:
 
 ```bash
@@ -138,9 +140,18 @@ adb pull /sdcard/Android/data/io.github.kroeplex.squintly/files/readings.jsonl
 ```
 
 **Pull the readings before uninstalling the app.** Uninstalling deletes them,
-and until sync exists that file is the only copy. Android won't install a
-build over one signed with a different key, which a build from another
-machine is, so installing that build means uninstalling first.
+and until sync exists that file is the only copy.
+
+Android only installs a build over one signed with the same key. CI signs
+each build with the app's own key and attaches it to the run as
+`squintly-apk`, so any of those builds can update another. A local build
+uses the same key when it's pointed at it; otherwise it gets the machine's
+debug key, and swapping between the two means uninstalling:
+
+```bash
+export SQUINTLY_KEYSTORE_FILE=<path to the keystore>
+export SQUINTLY_KEYSTORE_PASSWORD=<its password>
+```
 
 To build it you need JDK 21, the Android SDK with platform 37.2 and NDK
 29.0.14206865, Rust's Android targets, and `cargo-ndk`:

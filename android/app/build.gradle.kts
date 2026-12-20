@@ -87,6 +87,21 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // The app's own key, wherever the environment points at it: in CI from
+    // the repo's secrets, and on any machine that holds it. Builds signed
+    // with it can update each other; without it, a build gets the machine's
+    // debug key.
+    val keystore = System.getenv("SQUINTLY_KEYSTORE_FILE")
+    if (keystore != null) {
+        val squintly = signingConfigs.create("squintly") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("SQUINTLY_KEYSTORE_PASSWORD")
+            keyAlias = "squintly"
+            keyPassword = System.getenv("SQUINTLY_KEYSTORE_PASSWORD")
+        }
+        buildTypes.getByName("debug").signingConfig = squintly
+    }
 }
 
 val cargoNdk = tasks.register<CargoNdk>("cargoNdk") {
