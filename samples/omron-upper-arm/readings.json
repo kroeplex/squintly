@@ -1,0 +1,34 @@
+{
+  "01.jpg": {
+    "values": { "systolic": 137, "diastolic": 89, "pulse": 71 },
+    "indicators": { "high": true, "irregular_heartbeat": false, "sync": false }
+  },
+  "02.jpg": {
+    "values": { "systolic": 145, "diastolic": 86, "pulse": 66 },
+    "indicators": { "high": false, "irregular_heartbeat": false, "sync": false }
+  },
+  "03.jpg": {
+    "values": { "systolic": 119, "diastolic": 90, "pulse": 118 },
+    "indicators": { "high": true, "irregular_heartbeat": false, "sync": true }
+  },
+  "04.jpg": {
+    "values": { "systolic": 100, "diastolic": 72, "pulse": 80 },
+    "indicators": { "high": false, "irregular_heartbeat": false, "sync": false }
+  },
+  "05.jpg": {
+    "values": { "systolic": 105, "diastolic": 74, "pulse": 96 },
+    "indicators": { "high": false, "irregular_heartbeat": false, "sync": false }
+  },
+  "06.jpg": {
+    "values": { "systolic": 92, "diastolic": 64, "pulse": 85 },
+    "indicators": { "high": false, "irregular_heartbeat": false, "sync": true }
+  },
+  "07.jpg": {
+    "values": { "systolic": 122, "diastolic": 76, "pulse": 109, "irregular_heartbeats": 2 },
+    "indicators": { "high": false, "irregular_heartbeat": true, "sync": false }
+  },
+  "08.jpg": {
+    "values": { "systolic": 128, "diastolic": 83, "pulse": 76 },
+    "indicators": { "high": true, "irregular_heartbeat": false, "sync": false }
+  }
+}

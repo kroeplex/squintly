@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs the channel rust-toolchain.toml names, with clippy and rustfmt.
+      - &toolchain
+        name: Install the Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          : "${channel:?rust-toolchain.toml names no channel}"
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+      - run: cargo fmt --all -- --check
+
+  rust:
+    name: clippy, test
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - *toolchain
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --workspace

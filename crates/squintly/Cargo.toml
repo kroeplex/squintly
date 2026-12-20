@@ -1,0 +1,17 @@
+[package]
+name = "squintly"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Reads the numbers off a device's display in a photo"
+
+[dependencies]
+image.workspace = true
+imageproc.workspace = true
+kamadak-exif.workspace = true
+nalgebra.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

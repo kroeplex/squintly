@@ -1,0 +1,44 @@
+# CLAUDE.md — squintly
+
+## Kroeplex shared agent instructions
+
+Conventions common to all Kroeplex repos live in **dev-docs**, imported at the
+end of this file via the committed `.dev-docs` symlink, which chains up to a
+one-time per-machine link beside the repo clones.
+
+Everything below is specific to this repo and wins over the common guide on
+conflict.
+
+## What this is
+
+squintly reads the numbers off a device's display from a photo: a Rust core
+library (`crates/squintly`) and a command-line front end (`crates/squintly-cli`),
+with phone apps to follow. [`README.md`](README.md) covers how it works and the
+roadmap.
+
+## Repo-specific notes
+
+- **This repo is public.** Write everything (code, docs, commit messages, PR
+  descriptions) for a public audience.
+- **Sample photos carry no personal details.** No names, in the photos or
+  around them, and no metadata: re-encode a photo before adding it, which
+  drops its EXIF (capture time, location) along with everything else.
+- **Every sample photo is tested.** Add its hand-transcribed reading to the
+  directory's `readings.json` alongside it.
+- Before pushing, run `cargo fmt --all`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo test --workspace`. CI runs the same.
+
+## Rust style
+
+There's no dev-docs Rust guide yet, so these rules bind:
+
+- **A commented line gets a blank line before it**, doc comments above all,
+  even between consecutive struct fields. The exception is a comment directly
+  after its block's opening line.
+- **Topological order: define before use.** Nothing in a file may call
+  something defined later in the same file.
+
+## Common agent guide (auto-imported once `.dev-docs` is linked)
+
+@.dev-docs/docs/agent-guide/README.md
