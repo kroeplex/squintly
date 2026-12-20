@@ -17,6 +17,7 @@ nalgebra = "0.35.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 squintly = { path = "crates/squintly" }
+time = { version = "0.3.55", features = ["formatting", "macros", "parsing"] }
 uniffi = "0.33.0"
 
 # Image processing is far too slow unoptimized to run tests against photos.

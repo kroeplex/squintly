@@ -14,6 +14,7 @@ name = "squintly_ffi"
 serde.workspace = true
 serde_json.workspace = true
 squintly.workspace = true
+time.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]

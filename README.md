@@ -59,16 +59,26 @@ checked.
    digit's lit segments are decoded.
 
    A misread has to come out unreadable rather than as a wrong number, so a
-   field is unreadable when glare hides any of its segments (the segment is
-   lighter than its own digit's background), and when its best alignment
-   lies at the edge of the search. One hidden segment can turn a digit into
-   another valid one, such as an 8 into a 0.
+   field is unreadable when glare touches any of its digits, and when its
+   best alignment lies at the edge of the search. Glare that hides one
+   segment, or lights up the gaps a digit's segments are judged against, can
+   turn the digit into another valid one, such as an 8 into a 0. It shows as
+   a sampled point well above the digit's gaps, gaps well above each other,
+   or a digit's gaps well above the rest of its field's. A test paints white
+   discs of several sizes over every segment of several fields and requires
+   that none reads as a different number.
 4. **Check the indicators.** Each icon is compared with the display just
    around it.
 5. **Check the result.** Values must fall in each field's range, and pairs the
    profile orders, such as systolic over diastolic, must agree.
 
 No machine learning is involved, and nothing leaves the machine.
+
+**Finding the window is a separate step on purpose.** Everything after it
+depends only on its result, the window's four corners and how sure the finder
+is of them ([`window.rs`](crates/squintly/src/window.rs)), so a different
+finder, such as a learned model, can replace the edge search without touching
+the rest.
 
 ## The phone apps' interface
 
@@ -80,20 +90,30 @@ which generates Kotlin and Swift bindings from
   brightness plane: row stride, rotation and all. It returns what to draw (the
   display's outline, each field's and indicator's outline and value, in the
   upright frame's pixels) and how many frames in a row have agreed.
-- **`capture`** returns the agreed reading as a record to store, once three
-  frames in a row are complete and read the same values. One frame can
-  misread; three in a row rarely do.
-- **`read_photo`** reads a saved photo on its own, and returns its record if
+- **`capture`** returns the agreed reading as a `Record` once three frames in a
+  row are complete, have nothing unreadable, and read the same values. It
+  catches misreads that come and go from frame to frame, such as a passing
+  reflection or motion blur. A misread every frame repeats, such as one from
+  steady glare, is the reader's to catch.
+- **`read_photo`** reads a saved photo on its own, and returns its `Record` if
   the reading is complete.
+- **`reset`** forgets the run of agreeing frames.
 
-A record is one line of JSON:
+The apps pass in the time a reading is taken as an instant and the device's
+UTC offset, and Rust writes it as RFC 3339. A photo's EXIF time is used
+instead when it has one; if it records no offset, it gets the device's current
+one.
+
+**`record_to_line`** writes a record as one line of JSON, to store, and
+**`record_from_line`** reads one back:
 
 ```json
-{"taken":"2026-12-19T18:06:42-06:00","device":"omron-upper-arm","source":"camera","values":{"diastolic":83,"pulse":76,"systolic":128},"indicators":{"high":true,"irregular_heartbeat":false,"sync":false}}
+{"taken":"2000-01-01T09:00:00-06:00","device":"omron-upper-arm","source":"camera","values":{"diastolic":83,"pulse":76,"systolic":128},"unreadable":[],"indicators":{"high":true,"irregular_heartbeat":false,"sync":false}}
 ```
 
-An indicator in a camera record is shown if most of the agreeing frames saw
-it, since an icon may blink. To generate the Kotlin bindings:
+A field in neither `values` nor `unreadable` isn't being shown. An indicator
+in a camera record is shown if most of the agreeing frames saw it, since an
+icon may blink. To generate the Kotlin bindings:
 
 ```bash
 cargo build -p squintly-ffi

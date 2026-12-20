@@ -1,8 +1,10 @@
 //! Waiting for consecutive camera frames to agree before taking a reading.
 //!
-//! One frame can misread: a passing reflection, motion blur, a frame caught
-//! as the display changes. A reading is taken only once several frames in a
-//! row are complete and read the same values.
+//! One frame can misread in a way the next one doesn't: a passing reflection,
+//! motion blur, a frame caught as the display changes. A reading is taken only
+//! once several frames in a row are complete, with nothing unreadable, and
+//! read the same values. A misread that every frame repeats, such as one from
+//! steady glare, gets past agreement; the reader itself has to catch those.
 
 use std::collections::BTreeMap;
 
@@ -50,9 +52,9 @@ impl Agreement {
         self.run.len()
     }
 
-    /// Takes what a complete frame read, or `None` for a frame that wasn't.
-    /// A frame that wasn't complete ends the run; one that read different
-    /// values starts a new one.
+    /// Takes what a frame that counts read, or `None` for one that doesn't.
+    /// A frame that doesn't count ends the run; one that read different values
+    /// starts a new one.
     fn push_seen(&mut self, seen: Option<Seen>) {
         match seen {
             Some(seen) => {
@@ -73,9 +75,11 @@ impl Agreement {
     }
 
     /// Takes the next frame's reading, or `None` for a frame with no display
-    /// found in it.
+    /// found in it. Only a complete reading with nothing unreadable counts:
+    /// the user can move the phone until a field reads.
     pub fn push(&mut self, reading: Option<&Reading>) {
-        self.push_seen(reading.filter(|r| r.complete).map(Seen::from));
+        let counts = |r: &&Reading| r.complete && r.unreadable.is_empty();
+        self.push_seen(reading.filter(counts).map(Seen::from));
     }
 
     /// The agreed reading, once enough frames agree: their shared values, and
