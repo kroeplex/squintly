@@ -20,9 +20,13 @@ roadmap.
 
 - **This repo is public.** Write everything (code, docs, commit messages, PR
   descriptions) for a public audience.
-- **Sample photos carry no personal details.** No names, in the photos or
-  around them, and no metadata: re-encode a photo before adding it, which
-  drops its EXIF (capture time, location) along with everything else.
+- **Sample photos are real readings, published by decision.** The Omron
+  samples are real home readings that the repo owner chose to publish as
+  generic monitor photos. Add real readings only on such a decision, and
+  never anything that identifies a person or a place: no names, in the photo
+  or around it, nothing in frame that would, and no metadata. Re-encoding a
+  photo before adding it drops its EXIF (capture time, location) along with
+  everything else.
 - **Every sample photo is tested.** Add its hand-transcribed reading to the
   directory's `readings.json` alongside it.
 - Before pushing, run `cargo fmt --all`,

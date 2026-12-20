@@ -22,8 +22,9 @@ Each photo gets one line of JSON:
 
 - **`values`**: each field read as a number. A field the display isn't
   showing, such as the irregular-heartbeat count, is left out.
-- **`unreadable`**: fields that show something squintly couldn't read as a
-  number in the field's range.
+- **`unreadable`**: fields that show, or may show, something squintly
+  couldn't read as a number in the field's range, such as a field with glare
+  over one of its segments.
 - **`indicators`**: which icons are lit.
 - **`complete`**: every required field was read, and the values agree with
   each other (systolic above diastolic).
@@ -34,8 +35,9 @@ Each photo gets one line of JSON:
 The command exits with status 1 if any photo couldn't be read.
 
 `--debug <dir>` also writes two images per photo: the photo with the display
-outlined, and the display seen head-on with every segment marked, green where
-lit and red where not.
+outlined, and the display seen head-on with every segment marked (green lit,
+red unlit, magenta hidden by glare) and every indicator boxed where it was
+checked.
 
 ## How it works
 
@@ -55,6 +57,12 @@ lit and red where not.
    shading across the display matters less. The field's segments are split
    into lit and unlit at the widest gap between their darknesses, and each
    digit's lit segments are decoded.
+
+   A misread has to come out unreadable rather than as a wrong number, so a
+   field is unreadable when glare hides any of its segments (the segment is
+   lighter than its own digit's background), and when its best alignment
+   lies at the edge of the search. One hidden segment can turn a digit into
+   another valid one, such as an 8 into a 0.
 4. **Check the indicators.** Each icon is compared with the display just
    around it.
 5. **Check the result.** Values must fall in each field's range, and pairs the

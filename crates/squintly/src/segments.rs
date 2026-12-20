@@ -21,7 +21,7 @@ const G: Pattern = 1 << 6;
 /// Every pattern that reads as a digit, including the variants displays
 /// differ on: a 6 or 9 with or without its tail, and a 7 with or without its
 /// upper-left segment.
-const DIGITS: [(Pattern, u32); 14] = [
+const DIGITS: [(Pattern, u32); 13] = [
     (A | B | C | D | E | F, 0),
     (B | C, 1),
     (A | B | D | E | G, 2),
@@ -35,7 +35,6 @@ const DIGITS: [(Pattern, u32); 14] = [
     (A | B | C | D | E | F | G, 8),
     (A | B | C | D | F | G, 9),
     (A | B | C | F | G, 9),
-    (0, 0),
 ];
 
 /// What a lit pattern shows: `Some(None)` for a blank digit, `Some(Some(n))`
@@ -91,12 +90,42 @@ pub fn background_points(cell: &Rect, stroke: f64) -> Vec<Point> {
 mod tests {
     use super::*;
 
+    /// The pattern lighting the named segments, such as `"bc"` for a 1.
+    fn lit(segments: &str) -> Pattern {
+        segments.bytes().fold(0, |p, s| p | 1 << (s - b'a'))
+    }
+
     #[test]
-    fn decodes_every_digit_and_blank() {
+    fn decodes_every_digit_and_its_variants() {
+        let digits = [
+            ("abcdef", 0),
+            ("bc", 1),
+            ("abdeg", 2),
+            ("abcdg", 3),
+            ("bcfg", 4),
+            ("acdfg", 5),
+            ("acdefg", 6),
+            ("cdefg", 6),
+            ("abc", 7),
+            ("abcf", 7),
+            ("abcdefg", 8),
+            ("abcdfg", 9),
+            ("abcfg", 9),
+        ];
+        for (segments, digit) in digits {
+            assert_eq!(decode(lit(segments)), Some(Some(digit)), "{segments}");
+        }
+    }
+
+    #[test]
+    fn blank_is_not_zero() {
         assert_eq!(decode(0), Some(None));
-        assert_eq!(decode(B | C), Some(Some(1)));
-        assert_eq!(decode(A | B | C | F), Some(Some(7)));
-        assert_eq!(decode(A | B | C | D | E | F | G), Some(Some(8)));
-        assert_eq!(decode(A | G), None);
+    }
+
+    #[test]
+    fn other_patterns_are_not_digits() {
+        for segments in ["a", "ag", "bcd", "efg", "abdefg"] {
+            assert_eq!(decode(lit(segments)), None, "{segments}");
+        }
     }
 }

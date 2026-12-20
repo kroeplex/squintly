@@ -42,6 +42,7 @@ const GREEN: Rgb<u8> = Rgb([0, 200, 0]);
 const RED: Rgb<u8> = Rgb([230, 0, 0]);
 const BLUE: Rgb<u8> = Rgb([0, 90, 255]);
 const ORANGE: Rgb<u8> = Rgb([255, 150, 0]);
+const MAGENTA: Rgb<u8> = Rgb([230, 0, 230]);
 
 fn line(image: &mut RgbImage, a: Point, b: Point, color: Rgb<u8>) {
     draw_line_segment_mut(
@@ -59,8 +60,8 @@ fn rect(image: &mut RgbImage, r: &Rect, color: Rgb<u8>) {
 }
 
 /// Writes the photo with the display outlined, and the head-on display with
-/// every segment marked, green lit and red unlit, and every indicator boxed,
-/// green shown and orange not.
+/// every segment marked (green lit, red unlit, magenta hidden by glare) and
+/// every indicator boxed where it was checked (green shown, orange not).
 fn write_debug(
     dir: &Path,
     stem: &str,
@@ -85,10 +86,16 @@ fn write_debug(
                 .iter()
                 .zip(segment_lines(&digit.cell, field.stroke))
             {
-                line(&mut display, a, b, if segment.lit { GREEN } else { RED });
+                let color = match (segment.obscured, segment.lit) {
+                    (true, _) => MAGENTA,
+                    (false, true) => GREEN,
+                    (false, false) => RED,
+                };
+                line(&mut display, a, b, color);
             }
         }
     }
+    let (dx, dy) = reading.indicator_shift;
     for indicator in &profile.indicators {
         let shown = reading
             .indicators
@@ -97,7 +104,7 @@ fn write_debug(
             .unwrap_or(false);
         rect(
             &mut display,
-            &indicator.area,
+            &indicator.area.translated(dx, dy),
             if shown { GREEN } else { ORANGE },
         );
     }

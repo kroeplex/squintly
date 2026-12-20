@@ -21,8 +21,10 @@ const SEARCH_SIZE: u32 = 800;
 const MIN_WINDOW_SUPPORT: f64 = 0.4;
 
 /// How far, in display units, a field's digits may sit from where the profile
-/// puts them. The window's corners are only found to within a few pixels.
-const MAX_SHIFT: i32 = 14;
+/// puts them. Error in the window's corners puts them up to about 16 units off
+/// on the samples. A field whose best fit lands on this limit is unreadable,
+/// since its true position may lie beyond it.
+const MAX_SHIFT: i32 = 30;
 
 /// The least darkness, in gray levels against the digit's own background, for
 /// anything on the display to count as shown.
@@ -32,6 +34,13 @@ const MIN_CONTRAST: f64 = 15.0;
 /// fraction as dark as the display's lit segments typically are, so a shadow
 /// across an empty field doesn't read as digits.
 const SHOWN_FRACTION: f64 = 0.4;
+
+/// A segment lighter than its own digit's background by at least this fraction
+/// of how dark the display's lit segments typically are is taken to be under
+/// glare. It may be lit, so its field can't be read: one lost segment can turn
+/// a digit into another valid one, such as an 8 into a 0. Unlit segments on the
+/// samples come out at most about a fifth that light.
+const OBSCURED_FRACTION: f64 = 0.5;
 
 /// An indicator is shown when it is darker than its surroundings by at least
 /// this fraction of how dark the display's lit segments typically are. Icons
@@ -44,6 +53,9 @@ pub struct SegmentLook {
     /// How much darker than its digit's background, in gray levels.
     pub darkness: f64,
     pub lit: bool,
+
+    /// Whether glare hides the segment. See `OBSCURED_FRACTION`.
+    pub obscured: bool,
 }
 
 /// What one digit position looked like.
@@ -61,7 +73,8 @@ pub enum FieldValue {
     Blank,
     Number(u32),
 
-    /// Something is shown, but it isn't a number in the field's range.
+    /// Something is or may be shown, but it can't be read as a number in the
+    /// field's range.
     Unreadable,
 }
 
@@ -230,8 +243,10 @@ fn split(values: &[f64]) -> Option<(f64, f64)> {
     Some(((below(cut) + sorted[cut]) / 2.0, median(upper)?))
 }
 
-/// Decodes a field's digits, given which of their segments are lit.
+/// Decodes a field's digits, given which of their segments are lit and which
+/// glare hides.
 fn field_value(field: &NumberField, digits: &[DigitLook]) -> FieldValue {
+    let obscured = digits.iter().any(|d| d.segments.iter().any(|s| s.obscured));
     let patterns: Vec<Pattern> = digits
         .iter()
         .map(|d| {
@@ -242,7 +257,9 @@ fn field_value(field: &NumberField, digits: &[DigitLook]) -> FieldValue {
                 .fold(0, |pattern, (i, _)| pattern | 1 << i)
         })
         .collect();
-    if patterns.iter().all(|&p| p == 0) {
+    if obscured {
+        FieldValue::Unreadable
+    } else if patterns.iter().all(|&p| p == 0) {
         FieldValue::Blank
     } else {
         patterns
@@ -282,11 +299,20 @@ impl Measured<'_> {
             .is_some_and(|(_, upper)| upper >= SHOWN_FRACTION * lit_darkness)
     }
 
+    /// Whether the best fit for the field's digits lies at the limit of the
+    /// alignment search, so the true one may lie beyond it.
+    fn at_limit(&self) -> bool {
+        let limit = f64::from(MAX_SHIFT);
+        self.shift.0.abs() >= limit || self.shift.1.abs() >= limit
+    }
+
     fn look(&self, lit_darkness: f64) -> FieldLook {
+        let shown = self.shown(lit_darkness);
         let threshold = self
             .split
-            .filter(|_| self.shown(lit_darkness))
+            .filter(|_| shown)
             .map_or(f64::INFINITY, |(threshold, _)| threshold);
+        let glare = (OBSCURED_FRACTION * lit_darkness).max(2.0 * MIN_CONTRAST);
         let digits: Vec<DigitLook> = self
             .digits
             .iter()
@@ -295,11 +321,17 @@ impl Measured<'_> {
                 segments: darkness.map(|d| SegmentLook {
                     darkness: d,
                     lit: d >= threshold,
+                    obscured: d <= -glare,
                 }),
             })
             .collect();
+        let value = if shown && self.at_limit() {
+            FieldValue::Unreadable
+        } else {
+            field_value(self.field, &digits)
+        };
         FieldLook {
-            value: field_value(self.field, &digits),
+            value,
             stroke: self.field.stroke,
             digits,
         }
@@ -368,6 +400,24 @@ fn indicator_shown(flat: &GrayImage, area: &Rect, lit_darkness: f64) -> bool {
         })
 }
 
+/// Whether `values` make a complete reading of the device `profile`
+/// describes: every required field read, and every pair the profile orders in
+/// that order.
+fn is_complete(profile: &Profile, values: &BTreeMap<String, u32>) -> bool {
+    let required = profile
+        .fields
+        .iter()
+        .filter(|f| f.required)
+        .all(|f| values.contains_key(&f.key));
+    let ordered = profile.descending.iter().all(|(greater, lesser)| {
+        match (values.get(greater), values.get(lesser)) {
+            (Some(greater), Some(lesser)) => greater > lesser,
+            _ => true,
+        }
+    });
+    required && ordered
+}
+
 /// Reads `photo` as a display of the device `profile` describes.
 pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> {
     let scale = f64::from(photo.width().max(photo.height())) / f64::from(SEARCH_SIZE);
@@ -433,28 +483,187 @@ pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> 
         .filter(|(_, f)| f.value == FieldValue::Unreadable)
         .map(|(key, _)| key.clone())
         .collect();
-    let required = profile
-        .fields
-        .iter()
-        .filter(|f| f.required)
-        .all(|f| values.contains_key(&f.key));
-    let ordered =
-        profile
-            .descending
-            .iter()
-            .all(|pair| match (values.get(&pair.0), values.get(&pair.1)) {
-                (Some(greater), Some(lesser)) => greater > lesser,
-                _ => true,
-            });
+    let complete = is_complete(profile, &values);
     Ok(Reading {
         device: profile.id.clone(),
         values,
         unreadable,
         indicators,
-        complete: required && ordered,
+        complete,
         window: corners,
         fields,
         indicator_shift: (dx, dy),
         display: flat,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::omron_upper_arm;
+
+    /// A digit with the segments in `lit` lit, and the one at `obscured`, if
+    /// any, under glare.
+    fn digit(lit: &str, obscured: Option<char>) -> DigitLook {
+        let segments = std::array::from_fn(|i| {
+            let name = char::from(b'a' + i as u8);
+            SegmentLook {
+                darkness: 0.0,
+                lit: lit.contains(name),
+                obscured: obscured == Some(name),
+            }
+        });
+        DigitLook {
+            cell: Rect::new(0.0, 0.0, 1.0, 1.0),
+            segments,
+        }
+    }
+
+    fn systolic() -> NumberField {
+        omron_upper_arm()
+            .fields
+            .into_iter()
+            .find(|f| f.key == "systolic")
+            .unwrap()
+    }
+
+    fn value_of(digits: &[(&str, Option<char>)]) -> FieldValue {
+        let digits: Vec<DigitLook> = digits
+            .iter()
+            .map(|&(lit, obscured)| digit(lit, obscured))
+            .collect();
+        field_value(&systolic(), &digits)
+    }
+
+    #[test]
+    fn reads_digits_after_leading_blanks() {
+        assert_eq!(
+            value_of(&[("", None), ("abcdfg", None), ("abdeg", None)]),
+            FieldValue::Number(92)
+        );
+        assert_eq!(
+            value_of(&[("bc", None), ("abcf", None), ("abcdefg", None)]),
+            FieldValue::Number(178)
+        );
+    }
+
+    #[test]
+    fn all_blank_is_blank() {
+        assert_eq!(
+            value_of(&[("", None), ("", None), ("", None)]),
+            FieldValue::Blank
+        );
+    }
+
+    #[test]
+    fn blank_between_digits_is_unreadable() {
+        assert_eq!(
+            value_of(&[("bc", None), ("", None), ("abcdefg", None)]),
+            FieldValue::Unreadable
+        );
+    }
+
+    #[test]
+    fn pattern_that_is_no_digit_is_unreadable() {
+        assert_eq!(
+            value_of(&[("", None), ("ag", None), ("abcdefg", None)]),
+            FieldValue::Unreadable
+        );
+    }
+
+    #[test]
+    fn number_out_of_range_is_unreadable() {
+        assert_eq!(
+            value_of(&[("", None), ("", None), ("abcdefg", None)]),
+            FieldValue::Unreadable
+        );
+        assert_eq!(
+            value_of(&[("abcdg", None), ("abcdefg", None), ("abcdefg", None)]),
+            FieldValue::Unreadable
+        );
+    }
+
+    #[test]
+    fn obscured_segment_makes_field_unreadable() {
+        // An 8 whose middle segment is lost to glare would otherwise read as
+        // a 0, and the field as 120 rather than 128.
+        assert_eq!(
+            value_of(&[("bc", None), ("abdeg", None), ("abcdef", Some('g'))]),
+            FieldValue::Unreadable
+        );
+    }
+
+    #[test]
+    fn faint_field_is_not_shown() {
+        let field = systolic();
+        let measured = Measured {
+            field: &field,
+            shift: (0.0, 0.0),
+            digits: Vec::new(),
+            split: Some((10.0, 20.0)),
+        };
+        assert!(!measured.shown(100.0));
+        assert!(measured.shown(40.0));
+    }
+
+    #[test]
+    fn fit_at_the_search_limit_is_unreadable() {
+        let field = systolic();
+
+        // 120, as segment darknesses: a 1, a 2 and a 0.
+        let darkness = [
+            [0.0, 80.0, 80.0, 0.0, 0.0, 0.0, 0.0],
+            [80.0, 80.0, 0.0, 80.0, 80.0, 0.0, 80.0],
+            [80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 0.0],
+        ];
+        let measured = |shift| Measured {
+            field: &field,
+            shift,
+            digits: field.digits.iter().copied().zip(darkness).collect(),
+            split: Some((40.0, 80.0)),
+        };
+        let limit = f64::from(MAX_SHIFT);
+        assert_eq!(
+            measured((0.0, limit - 2.0)).look(80.0).value,
+            FieldValue::Number(120)
+        );
+        assert_eq!(
+            measured((0.0, limit)).look(80.0).value,
+            FieldValue::Unreadable
+        );
+        assert_eq!(
+            measured((-limit, 0.0)).look(80.0).value,
+            FieldValue::Unreadable
+        );
+    }
+
+    fn values(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {
+        pairs.iter().map(|&(k, v)| (k.to_owned(), v)).collect()
+    }
+
+    #[test]
+    fn complete_needs_every_required_field() {
+        let profile = omron_upper_arm();
+        assert!(is_complete(
+            &profile,
+            &values(&[("systolic", 120), ("diastolic", 80), ("pulse", 70)])
+        ));
+        assert!(!is_complete(
+            &profile,
+            &values(&[("systolic", 120), ("diastolic", 80)])
+        ));
+    }
+
+    #[test]
+    fn complete_needs_systolic_above_diastolic() {
+        let profile = omron_upper_arm();
+        assert!(!is_complete(
+            &profile,
+            &values(&[("systolic", 80), ("diastolic", 80), ("pulse", 70)])
+        ));
+        assert!(!is_complete(
+            &profile,
+            &values(&[("systolic", 70), ("diastolic", 80), ("pulse", 70)])
+        ));
+    }
 }
