@@ -7,14 +7,14 @@ use image::imageops::{FilterType, resize};
 use imageproc::filter::gaussian_blur_f32;
 use serde::Serialize;
 
-use crate::geometry::Point;
+use crate::geometry::{Homography, Point};
 use crate::profile::{NumberField, Profile, Rect};
 use crate::rectify::{bilinear, rectify};
 use crate::segments::{Pattern, SEGMENTS, background_points, decode, segment_lines};
 use crate::window::find_window;
 
-/// The size, in pixels along its longer side, the photo is shrunk to before
-/// looking for the display.
+/// The size, in pixels along its longer side, a photo larger than this is
+/// shrunk to before looking for the display.
 const SEARCH_SIZE: u32 = 800;
 
 /// The least [`edge_support`](crate::window::edge_support) a window needs.
@@ -86,6 +86,29 @@ pub struct FieldLook {
     pub digits: Vec<DigitLook>,
 }
 
+impl FieldLook {
+    /// The smallest rectangle holding all of the field's digits, in display
+    /// units.
+    pub fn bounds(&self) -> Rect {
+        self.digits.iter().fold(
+            Rect::new(
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |r, d| {
+                Rect::new(
+                    r.left.min(d.cell.left),
+                    r.top.min(d.cell.top),
+                    r.right.max(d.cell.right),
+                    r.bottom.max(d.cell.bottom),
+                )
+            },
+        )
+    }
+}
+
 /// Everything read from one photo.
 #[derive(Clone, Debug, Serialize)]
 pub struct Reading {
@@ -107,6 +130,10 @@ pub struct Reading {
     /// The display window's corners in the photo, clockwise from top-left.
     pub window: [Point; 4],
 
+    /// The map from display units to the photo's pixels.
+    #[serde(skip)]
+    pub to_photo: Homography,
+
     /// What was seen of each field, by key, for drawing and debugging.
     #[serde(skip)]
     pub fields: BTreeMap<String, FieldLook>,
@@ -119,6 +146,20 @@ pub struct Reading {
     /// The display, resampled head-on at one pixel per display unit.
     #[serde(skip)]
     pub display: GrayImage,
+}
+
+impl Reading {
+    /// Where the corners of `area`, in display units, lie in the photo,
+    /// clockwise from top-left.
+    pub fn outline(&self, area: &Rect) -> [Point; 4] {
+        [
+            Point::new(area.left, area.top),
+            Point::new(area.right, area.top),
+            Point::new(area.right, area.bottom),
+            Point::new(area.left, area.bottom),
+        ]
+        .map(|p| self.to_photo.apply(p))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -420,7 +461,7 @@ fn is_complete(profile: &Profile, values: &BTreeMap<String, u32>) -> bool {
 
 /// Reads `photo` as a display of the device `profile` describes.
 pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> {
-    let scale = f64::from(photo.width().max(photo.height())) / f64::from(SEARCH_SIZE);
+    let scale = (f64::from(photo.width().max(photo.height())) / f64::from(SEARCH_SIZE)).max(1.0);
     let small = resize(
         photo,
         (f64::from(photo.width()) / scale).round() as u32,
@@ -431,13 +472,15 @@ pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> 
         .filter(|w| w.support >= MIN_WINDOW_SUPPORT)
         .ok_or(ReadError::NoDisplay)?;
     let corners = window.corners.map(|p| Point::new(p.x * scale, p.y * scale));
-    let flat = rectify(
-        photo,
-        corners,
-        profile.width.round() as u32,
-        profile.height.round() as u32,
-    )
-    .ok_or(ReadError::NoDisplay)?;
+    let (width, height) = (profile.width.round() as u32, profile.height.round() as u32);
+    let flat = rectify(photo, corners, width, height).ok_or(ReadError::NoDisplay)?;
+    let display = [
+        Point::new(0.0, 0.0),
+        Point::new(f64::from(width), 0.0),
+        Point::new(f64::from(width), f64::from(height)),
+        Point::new(0.0, f64::from(height)),
+    ];
+    let to_photo = Homography::from_quads(display, corners).ok_or(ReadError::NoDisplay)?;
     let measured: Vec<Measured> = profile
         .fields
         .iter()
@@ -491,6 +534,7 @@ pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> 
         indicators,
         complete,
         window: corners,
+        to_photo,
         fields,
         indicator_shift: (dx, dy),
         display: flat,

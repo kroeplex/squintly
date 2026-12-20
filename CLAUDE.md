@@ -11,10 +11,11 @@ conflict.
 
 ## What this is
 
-squintly reads the numbers off a device's display from a photo: a Rust core
-library (`crates/squintly`) and a command-line front end (`crates/squintly-cli`),
-with phone apps to follow. [`README.md`](README.md) covers how it works and the
-roadmap.
+squintly reads the numbers off a device's display from a photo. In
+`crates/`: the Rust core library (`squintly`), a command-line front end
+(`squintly-cli`), the phone apps' interface through UniFFI (`squintly-ffi`),
+and UniFFI's bindings generator (`uniffi-bindgen`). [`README.md`](README.md)
+covers how it works and the roadmap.
 
 ## Repo-specific notes
 

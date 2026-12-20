@@ -70,6 +70,36 @@ checked.
 
 No machine learning is involved, and nothing leaves the machine.
 
+## The phone apps' interface
+
+The phone apps call squintly through [UniFFI](https://mozilla.github.io/uniffi-rs/),
+which generates Kotlin and Swift bindings from
+[`crates/squintly-ffi`](crates/squintly-ffi/src/lib.rs). Its `Scanner`:
+
+- **`scan_frame`** reads one camera frame, as the camera hands over its
+  brightness plane: row stride, rotation and all. It returns what to draw (the
+  display's outline, each field's and indicator's outline and value, in the
+  upright frame's pixels) and how many frames in a row have agreed.
+- **`capture`** returns the agreed reading as a record to store, once three
+  frames in a row are complete and read the same values. One frame can
+  misread; three in a row rarely do.
+- **`read_photo`** reads a saved photo on its own, and returns its record if
+  the reading is complete.
+
+A record is one line of JSON:
+
+```json
+{"taken":"2026-12-19T18:06:42-06:00","device":"omron-upper-arm","source":"camera","values":{"diastolic":83,"pulse":76,"systolic":128},"indicators":{"high":true,"irregular_heartbeat":false,"sync":false}}
+```
+
+An indicator in a camera record is shown if most of the agreeing frames saw
+it, since an icon may blink. To generate the Kotlin bindings:
+
+```bash
+cargo build -p squintly-ffi
+cargo run -p uniffi-bindgen -- generate --library target/debug/libsquintly_ffi.dylib --language kotlin --out-dir <dir>
+```
+
 ## Device profiles
 
 A profile ([`profile.rs`](crates/squintly/src/profile.rs)) describes one

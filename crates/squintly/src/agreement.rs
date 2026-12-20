@@ -1,0 +1,173 @@
+//! Waiting for consecutive camera frames to agree before taking a reading.
+//!
+//! One frame can misread: a passing reflection, motion blur, a frame caught
+//! as the display changes. A reading is taken only once several frames in a
+//! row are complete and read the same values.
+
+use std::collections::BTreeMap;
+
+use crate::read::Reading;
+
+/// What a frame read, as far as agreement goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub device: String,
+    pub values: BTreeMap<String, u32>,
+    pub indicators: BTreeMap<String, bool>,
+}
+
+impl From<&Reading> for Seen {
+    fn from(reading: &Reading) -> Self {
+        Self {
+            device: reading.device.clone(),
+            values: reading.values.clone(),
+            indicators: reading.indicators.clone(),
+        }
+    }
+}
+
+/// The run of consecutive frames that are complete and read the same values.
+pub struct Agreement {
+    needed: usize,
+    run: Vec<Seen>,
+}
+
+impl Agreement {
+    /// Waits for `needed` frames in a row to agree.
+    pub fn new(needed: usize) -> Self {
+        Self {
+            needed: needed.max(1),
+            run: Vec::new(),
+        }
+    }
+
+    pub fn needed(&self) -> usize {
+        self.needed
+    }
+
+    /// How many frames in a row agree so far, up to [`needed`](Self::needed).
+    pub fn agreeing(&self) -> usize {
+        self.run.len()
+    }
+
+    /// Takes what a complete frame read, or `None` for a frame that wasn't.
+    /// A frame that wasn't complete ends the run; one that read different
+    /// values starts a new one.
+    fn push_seen(&mut self, seen: Option<Seen>) {
+        match seen {
+            Some(seen) => {
+                let continues = self
+                    .run
+                    .last()
+                    .is_some_and(|last| last.device == seen.device && last.values == seen.values);
+                if !continues {
+                    self.run.clear();
+                }
+                if self.run.len() == self.needed {
+                    self.run.remove(0);
+                }
+                self.run.push(seen);
+            }
+            None => self.run.clear(),
+        }
+    }
+
+    /// Takes the next frame's reading, or `None` for a frame with no display
+    /// found in it.
+    pub fn push(&mut self, reading: Option<&Reading>) {
+        self.push_seen(reading.filter(|r| r.complete).map(Seen::from));
+    }
+
+    /// The agreed reading, once enough frames agree: their shared values, and
+    /// each indicator as most of them saw it, since an icon may blink.
+    pub fn agreed(&self) -> Option<Seen> {
+        let last = self.run.last().filter(|_| self.run.len() >= self.needed)?;
+        let indicators = last
+            .indicators
+            .keys()
+            .map(|key| {
+                let shown = self
+                    .run
+                    .iter()
+                    .filter(|seen| seen.indicators.get(key).copied().unwrap_or(false))
+                    .count();
+                (key.clone(), 2 * shown > self.run.len())
+            })
+            .collect();
+        Some(Seen {
+            device: last.device.clone(),
+            values: last.values.clone(),
+            indicators,
+        })
+    }
+
+    /// Forgets the run, as after a reading is taken.
+    pub fn reset(&mut self) {
+        self.run.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(systolic: u32, high: bool) -> Option<Seen> {
+        Some(Seen {
+            device: "monitor".into(),
+            values: [("systolic".to_owned(), systolic)].into(),
+            indicators: [("high".to_owned(), high)].into(),
+        })
+    }
+
+    #[test]
+    fn agrees_once_enough_frames_in_a_row_match() {
+        let mut agreement = Agreement::new(3);
+        agreement.push_seen(seen(120, false));
+        agreement.push_seen(seen(120, false));
+        assert_eq!(agreement.agreed(), None);
+        agreement.push_seen(seen(120, false));
+        assert_eq!(agreement.agreed().unwrap().values["systolic"], 120);
+        assert_eq!(agreement.agreeing(), 3);
+    }
+
+    #[test]
+    fn a_different_reading_starts_over() {
+        let mut agreement = Agreement::new(3);
+        for systolic in [120, 120, 126, 126] {
+            agreement.push_seen(seen(systolic, false));
+        }
+        assert_eq!(agreement.agreeing(), 2);
+        assert_eq!(agreement.agreed(), None);
+    }
+
+    #[test]
+    fn an_incomplete_frame_ends_the_run() {
+        let mut agreement = Agreement::new(3);
+        agreement.push_seen(seen(120, false));
+        agreement.push_seen(seen(120, false));
+        agreement.push_seen(None);
+        agreement.push_seen(seen(120, false));
+        assert_eq!(agreement.agreeing(), 1);
+        assert_eq!(agreement.agreed(), None);
+    }
+
+    #[test]
+    fn indicators_go_by_most_of_the_run() {
+        let mut agreement = Agreement::new(3);
+        for high in [true, false, true] {
+            agreement.push_seen(seen(150, high));
+        }
+        assert!(agreement.agreed().unwrap().indicators["high"]);
+        agreement.push_seen(seen(150, false));
+        assert!(!agreement.agreed().unwrap().indicators["high"]);
+    }
+
+    #[test]
+    fn reset_forgets_the_run() {
+        let mut agreement = Agreement::new(2);
+        agreement.push_seen(seen(120, false));
+        agreement.push_seen(seen(120, false));
+        agreement.reset();
+        assert_eq!(agreement.agreed(), None);
+    }
+}

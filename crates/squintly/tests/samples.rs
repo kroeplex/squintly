@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use image::{GrayImage, Luma};
 use serde::Deserialize;
-use squintly::geometry::{Homography, Point};
-use squintly::profile::{Profile, omron_upper_arm};
+use squintly::geometry::Point;
+use squintly::profile::omron_upper_arm;
 use squintly::read::{Reading, read};
 use squintly::segments::segment_lines;
 
@@ -56,21 +56,15 @@ fn reads_every_omron_sample() {
 
 /// Where the middle segment of `key`'s last digit lies in the photo `reading`
 /// came from, and roughly how many pixels a segment's thickness spans there.
-fn middle_segment(reading: &Reading, profile: &Profile, key: &str) -> (Point, f64) {
+fn middle_segment(reading: &Reading, key: &str) -> (Point, f64) {
     let field = &reading.fields[key];
     let cell = field.digits.last().unwrap().cell;
     let (a, b) = segment_lines(&cell, field.stroke)[6];
-    let (w, h) = (profile.width, profile.height);
-    let display = [
-        Point::new(0.0, 0.0),
-        Point::new(w, 0.0),
-        Point::new(w, h),
-        Point::new(0.0, h),
-    ];
-    let to_photo = Homography::from_quads(display, reading.window).unwrap();
     let middle = a.lerp(b, 0.5);
-    let center = to_photo.apply(middle);
-    let edge = to_photo.apply(Point::new(middle.x, middle.y + field.stroke));
+    let center = reading.to_photo.apply(middle);
+    let edge = reading
+        .to_photo
+        .apply(Point::new(middle.x, middle.y + field.stroke));
     (center, center.distance(edge))
 }
 
@@ -91,7 +85,7 @@ fn glare_over_a_lit_segment_makes_its_field_unreadable() {
     for (name, key) in [("03.jpg", "pulse"), ("08.jpg", "systolic")] {
         let mut photo = load(name);
         let clear = read(&photo, &profile).unwrap();
-        let (center, stroke) = middle_segment(&clear, &profile, key);
+        let (center, stroke) = middle_segment(&clear, key);
         paint_glare(&mut photo, center, 1.2 * stroke);
         let glared = read(&photo, &profile).unwrap();
         assert!(
