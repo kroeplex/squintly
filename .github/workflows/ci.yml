@@ -39,3 +39,28 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - if: ${{ !cancelled() }}
         run: cargo test --locked --workspace
+
+  android:
+    name: android app
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - *toolchain
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-ndk --locked
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install the Android platform and NDK the app builds against
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-37.2" "ndk;29.0.14206865" > /dev/null
+      - run: android/gradlew -p android --no-daemon assembleDebug
+
+      # The debug build, to install with `adb install` without building it.
+      - uses: actions/upload-artifact@v5
+        with:
+          name: squintly-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

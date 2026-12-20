@@ -5,3 +5,10 @@
 
 # Cargo build output.
 /target/
+
+# Gradle's caches and build output, and the SDK location Android Studio writes.
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties

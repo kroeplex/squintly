@@ -120,6 +120,32 @@ cargo build -p squintly-ffi
 cargo run -p uniffi-bindgen -- generate --library target/debug/libsquintly_ffi.dylib --language kotlin --out-dir <dir>
 ```
 
+## The Android app
+
+[`android/`](android/) holds the Android app: a live camera view with the
+display and each field outlined (green read, orange unreadable), the values
+drawn beside them, and a **Capture** button that unlocks once three frames in
+a row agree. **Read a photo** reads one from the phone's photos instead. Each
+reading is appended, as a record, to `readings.jsonl` in the app's files:
+
+```bash
+adb pull /sdcard/Android/data/io.github.kroeplex.squintly/files/readings.jsonl
+```
+
+To build it you need JDK 21, the Android SDK with platform 37.2 and NDK
+29.0.14206865, Rust's Android targets, and `cargo-ndk`:
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk
+android/gradlew -p android assembleDebug
+adb install android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+The build compiles `squintly-ffi` for each Android ABI and generates its
+Kotlin bindings itself. CI attaches each run's debug build as an artifact, for
+installing without building it.
+
 ## Device profiles
 
 A profile ([`profile.rs`](crates/squintly/src/profile.rs)) describes one
@@ -148,11 +174,11 @@ cargo test --workspace
 
 Each step is useful on its own:
 
-1. **A command-line reader** for one device with a hand-made profile. *(This
-   is where squintly is now.)*
+1. **A command-line reader** for one device with a hand-made profile.
 2. **An Android app with that one device built in:** a live camera view with
    the detected fields outlined, and capture enabled once several consecutive
    frames agree on every required field. Readings are stored on the phone.
+   *(This is where squintly is now.)*
 3. **A device builder** that creates profiles from a few photos, with several
    devices to pick from by hand.
 4. **Sync** of readings off the phone.
