@@ -99,6 +99,13 @@ pub struct FrameScan {
     /// nothing unreadable, of how many must before one can be taken.
     pub agreeing: u32,
     pub needed: u32,
+
+    /// Whether `capture` would return a reading now.
+    pub ready: bool,
+
+    /// Whether this run's reading has already been captured. It can be
+    /// captured again only once the run breaks.
+    pub captured: bool,
 }
 
 /// How a reading came to be taken.
@@ -314,20 +321,21 @@ impl Scanner {
             ),
             agreeing: agreement.agreeing() as u32,
             needed: agreement.needed() as u32,
+            ready: agreement.agreed().is_some(),
+            captured: agreement.taken(),
         })
     }
 
     /// The agreed reading as a record, taken `now` at the device's
-    /// `utc_offset_seconds`, or `None` until enough frames agree. Taking it
-    /// starts a new run.
+    /// `utc_offset_seconds`, or `None` until enough frames agree. The same
+    /// reading can't be captured again until the run breaks.
     pub fn capture(
         &self,
         now: SystemTime,
         utc_offset_seconds: i32,
     ) -> Result<Option<Record>, ScanError> {
         let utc_offset = offset(utc_offset_seconds)?;
-        let mut agreement = self.agreement();
-        let record = agreement.agreed().map(|agreed| Record {
+        let record = self.agreement().take().map(|agreed| Record {
             taken: rfc3339(now, utc_offset),
             device: agreed.device,
             source: Source::Camera,
@@ -335,9 +343,6 @@ impl Scanner {
             unreadable: Vec::new(),
             indicators: agreed.indicators.into_iter().collect(),
         });
-        if record.is_some() {
-            agreement.reset();
-        }
         Ok(record)
     }
 
@@ -454,6 +459,7 @@ mod tests {
             let frame = scanner.scan_frame(frame("08.jpg")).unwrap();
             assert!(frame.scan.complete);
             assert_eq!((frame.agreeing, frame.needed), (agreeing, 3));
+            assert_eq!(frame.ready, agreeing == 3);
             assert_eq!(
                 (frame.scan.width, frame.scan.height),
                 (1205, 1600),
@@ -477,10 +483,20 @@ mod tests {
         );
         assert!(record.unreadable.is_empty());
         assert!(record.indicators["high"]);
+        let held = scanner.scan_frame(frame("08.jpg")).unwrap();
+        assert!(held.captured && !held.ready);
         assert_eq!(
             scanner.capture(noon(), CENTRAL).unwrap(),
             None,
-            "a capture starts a new run"
+            "holding still doesn't capture the same reading twice"
+        );
+        scanner.scan_frame(frame("04.jpg")).unwrap();
+        for _ in 0..3 {
+            scanner.scan_frame(frame("08.jpg")).unwrap();
+        }
+        assert!(
+            scanner.capture(noon(), CENTRAL).unwrap().is_some(),
+            "once the run breaks, it can be captured again"
         );
     }
 

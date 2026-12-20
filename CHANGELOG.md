@@ -8,3 +8,23 @@
 -->
 
 ## [Unreleased]
+
+### Screenshots
+
+The Android app on an emulator, after **Read a photo** saved sample `07`'s
+reading. The emulator's camera shows a virtual room, so the live view finds no
+display.
+
+<img src="docs/screenshots/android-read-a-photo.png" alt="The app's camera view of a virtual room, with the saved reading below it" width="300">
+
+With the camera refused twice, the app points to its settings page, and can
+still read photos.
+
+<img src="docs/screenshots/android-camera-refused.png" alt="The app's permission screen, with Allow the camera in settings and Read a photo" width="300">
+
+How a display is read, from `squintly read --debug` on sample `03`: each digit
+boxed, its segments green where lit and red where not, and each indicator
+boxed green where shown. The pulse field still reads 118 beside a glare spot.
+
+<img src="docs/screenshots/cli-debug-display.png" alt="The Omron's display flattened head-on, reading 119, 90 and 118, with every segment marked" width="400">
+

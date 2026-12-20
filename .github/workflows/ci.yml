@@ -39,3 +39,46 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - if: ${{ !cancelled() }}
         run: cargo test --locked --workspace
+
+  android:
+    name: android app
+    runs-on: ubuntu-26.04
+    env:
+      SQUINTLY_KEYSTORE: ${{ secrets.SQUINTLY_KEYSTORE }}
+    steps:
+      - uses: actions/checkout@v7
+      - *toolchain
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-ndk --locked
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install the Android platform and NDK the app builds against
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-37.2" "ndk;29.0.14206865" > /dev/null
+
+      # Checks the committed wrapper jar against Gradle's published checksums,
+      # and caches Gradle and the dependencies between runs.
+      - uses: gradle/actions/setup-gradle@v6
+
+      # The app's own key, so each build can update the last. Builds without
+      # the repo's secrets, such as fork PRs', get a throwaway key instead.
+      - name: Use the app's signing key
+        if: env.SQUINTLY_KEYSTORE != ''
+        run: |
+          echo "$SQUINTLY_KEYSTORE" | base64 -d > "$RUNNER_TEMP/squintly.jks"
+          echo "SQUINTLY_KEYSTORE_FILE=$RUNNER_TEMP/squintly.jks" >> "$GITHUB_ENV"
+      - run: android/gradlew -p android assembleDebug
+        env:
+          SQUINTLY_KEYSTORE_PASSWORD: ${{ secrets.SQUINTLY_KEYSTORE_PASSWORD }}
+
+      # A build signed with the app's key, to install, or update, without
+      # building it.
+      - if: env.SQUINTLY_KEYSTORE != ''
+        uses: actions/upload-artifact@v5
+        with:
+          name: squintly-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

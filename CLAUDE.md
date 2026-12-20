@@ -30,6 +30,10 @@ covers how it works and the roadmap.
   everything else.
 - **Every sample photo is tested.** Add its hand-transcribed reading to the
   directory's `readings.json` alongside it.
+- **The Android app** is in `android/`; build it with
+  `android/gradlew -p android assembleDebug`. The README lists what it needs.
+  Check UI changes on an emulator, and say in the PR what only a real phone
+  can show.
 - Before pushing, run `cargo fmt --all`,
   `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo test --workspace`. CI runs the same.
