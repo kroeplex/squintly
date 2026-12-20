@@ -57,10 +57,8 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             "platforms;android-37.2" "ndk;29.0.14206865" > /dev/null
-      - run: android/gradlew -p android --no-daemon assembleDebug
 
-      # The debug build, to install with `adb install` without building it.
-      - uses: actions/upload-artifact@v5
-        with:
-          name: squintly-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+      # Checks the committed wrapper jar against Gradle's published checksums,
+      # and caches Gradle and the dependencies between runs.
+      - uses: gradle/actions/setup-gradle@v6
+      - run: android/gradlew -p android assembleDebug

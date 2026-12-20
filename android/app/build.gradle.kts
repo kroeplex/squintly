@@ -77,7 +77,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.kroeplex.squintly"
-        minSdk = 29
+        minSdk = 30
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"

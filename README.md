@@ -5,8 +5,8 @@ blood pressure monitor, and the reading is captured without typing it in and
 without the device needing an app or a connection of its own.
 
 squintly is starting with one device, an Omron upper-arm blood pressure
-monitor, and a command-line tool. A phone app comes next; see the
-[roadmap](#roadmap).
+monitor. It has a command-line tool and an [Android app](#the-android-app);
+see the [roadmap](#roadmap) for what comes next.
 
 ## Usage
 
@@ -122,15 +122,25 @@ cargo run -p uniffi-bindgen -- generate --library target/debug/libsquintly_ffi.d
 
 ## The Android app
 
-[`android/`](android/) holds the Android app: a live camera view with the
-display and each field outlined (green read, orange unreadable), the values
-drawn beside them, and a **Capture** button that unlocks once three frames in
-a row agree. **Read a photo** reads one from the phone's photos instead. Each
-reading is appended, as a record, to `readings.jsonl` in the app's files:
+[`android/`](android/) holds the Android app, for Android 11 and later:
+- **A live camera view** with the display and each field outlined, and the
+  values drawn beside them. Green means read, orange means something is there
+  that can't be trusted (such as glare), and grey means the field is blank.
+- **Capture** unlocks once three frames in a row agree. A reading is captured
+  once; showing the next reading allows another.
+- **Read a photo** reads one from the phone's photos instead. It's available
+  even without the camera.
+
+Each reading is appended, as a record, to `readings.jsonl` in the app's files:
 
 ```bash
 adb pull /sdcard/Android/data/io.github.kroeplex.squintly/files/readings.jsonl
 ```
+
+**Pull the readings before uninstalling the app.** Uninstalling deletes them,
+and until sync exists that file is the only copy. Android won't install a
+build over one signed with a different key, which a build from another
+machine is, so installing that build means uninstalling first.
 
 To build it you need JDK 21, the Android SDK with platform 37.2 and NDK
 29.0.14206865, Rust's Android targets, and `cargo-ndk`:
@@ -143,8 +153,7 @@ adb install android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 The build compiles `squintly-ffi` for each Android ABI and generates its
-Kotlin bindings itself. CI attaches each run's debug build as an artifact, for
-installing without building it.
+Kotlin bindings itself.
 
 ## Device profiles
 

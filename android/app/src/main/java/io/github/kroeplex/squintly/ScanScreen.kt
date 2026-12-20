@@ -1,11 +1,8 @@
 package io.github.kroeplex.squintly
 
-import android.content.Context
-import android.net.Uri
+import android.util.Log
 import android.util.Size
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -14,6 +11,10 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.camera.view.TransformExperimental
+import androidx.camera.view.transform.CoordinateTransform
+import androidx.camera.view.transform.ImageProxyTransformFactory
+import androidx.camera.view.transform.OutputTransform
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,21 +52,22 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.time.Instant
 import java.util.concurrent.Executors
-import kotlin.math.max
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import uniffi.squintly_ffi.FieldScan
 import uniffi.squintly_ffi.Frame
-import uniffi.squintly_ffi.Scan
+import uniffi.squintly_ffi.FrameScan
 import uniffi.squintly_ffi.Scanner
 import uniffi.squintly_ffi.Spot
 
+private const val TAG = "squintly"
+
+/** Every how many frames a scan is logged, at debug level. */
+private const val LOG_EVERY = 30
+
 private val READ = Color(0xFF3DDC84)
 private val UNREADABLE = Color(0xFFFFA000)
-private val UNREAD = Color(0x99FFFFFF)
+private val BLANK = Color(0x99FFFFFF)
 
 /** The camera analysis resolution: enough for the digits, small enough to keep up. */
 private val ANALYSIS_SIZE = Size(1280, 960)
@@ -85,48 +86,26 @@ private fun ImageProxy.toFrame(): Frame {
     )
 }
 
-/** A field's key as people read it: `irregular_heartbeats` as "Irregular heartbeats". */
-private fun label(key: String): String = key.replace('_', ' ').replaceFirstChar { it.uppercase() }
+/** A frame's scan, and the map from the upright frame's pixels to the camera output. */
+@OptIn(TransformExperimental::class)
+private class Scanned(val frame: FrameScan, val fromFrame: OutputTransform)
 
-/** A summary of a stored record's values, such as "Systolic 128, diastolic 83, pulse 76". */
-private fun summary(record: String): String {
-    val values = JSONObject(record).getJSONObject("values")
-    return values.keys().asSequence()
-        .sortedBy { listOf("systolic", "diastolic", "pulse").indexOf(it).let { i -> if (i < 0) 99 else i } }
-        .joinToString(", ") { "${label(it).lowercase()} ${values.getInt(it)}" }
-        .replaceFirstChar { it.uppercase() }
-}
-
-private fun readPhoto(context: Context, scanner: Scanner, uri: Uri): String {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        ?: return "Couldn't open that photo."
-    val photo = runCatching { scanner.readPhoto(bytes, Readings.now()) }.getOrElse {
-        return "Couldn't read that photo: ${it.message}"
-    }
-    val record = photo.record
-    return if (record == null) {
-        if (photo.scan.display.isEmpty()) {
-            "No display found in that photo."
-        } else {
-            "Couldn't read every value in that photo."
-        }
-    } else {
-        Readings.append(context, record)
-        "Saved from the photo: ${summary(record)}."
-    }
-}
-
-/** Outlines what the scan found, mapped from the frame onto the preview. */
+/**
+ * Outlines what the scan found over the preview, mapped with CameraX's own
+ * transforms so rotation, crop and aspect ratio all line up.
+ */
+@OptIn(TransformExperimental::class)
 @Composable
-private fun Overlay(scan: Scan, modifier: Modifier = Modifier) {
+private fun Overlay(scanned: Scanned, preview: PreviewView, modifier: Modifier = Modifier) {
     val measurer = rememberTextMeasurer()
     Canvas(modifier) {
-        // The preview fills the view and crops the rest, as the frame does.
-        val w = scan.width.toFloat()
-        val h = scan.height.toFloat()
-        val scale = max(size.width / w, size.height / h)
-        val origin = Offset((size.width - w * scale) / 2, (size.height - h * scale) / 2)
-        fun at(p: Spot) = origin + Offset(p.x.toFloat() * scale, p.y.toFloat() * scale)
+        val toView = preview.outputTransform ?: return@Canvas
+        val transform = CoordinateTransform(scanned.fromFrame, toView)
+        fun at(p: Spot): Offset {
+            val point = floatArrayOf(p.x.toFloat(), p.y.toFloat())
+            transform.mapPoints(point)
+            return Offset(point[0], point[1])
+        }
         fun DrawScope.outline(points: List<Spot>, color: Color, width: Float) {
             if (points.size < 3) return
             val path = Path().apply {
@@ -137,12 +116,13 @@ private fun Overlay(scan: Scan, modifier: Modifier = Modifier) {
             }
             drawPath(path, color, style = Stroke(width))
         }
+        val scan = scanned.frame.scan
         outline(scan.display, Color.White, 3.dp.toPx())
         for (field in scan.fields) {
             val color = when {
                 field.value != null -> READ
                 field.unreadable -> UNREADABLE
-                else -> UNREAD
+                else -> BLANK
             }
             outline(field.outline, color, 2.dp.toPx())
             val value = field.value
@@ -161,13 +141,17 @@ private fun Overlay(scan: Scan, modifier: Modifier = Modifier) {
     }
 }
 
-/** How far the current scan has got, in a line. */
-private fun status(scan: Scan?): String {
+/** How far the current frame has got, in a line. */
+private fun status(frame: FrameScan?): String {
     fun count(fields: List<FieldScan>) = "${fields.count { it.value != null }}/${fields.size}"
+    val scan = frame?.scan
     return when {
-        scan == null || scan.display.isEmpty() -> "Point the camera at the monitor's display."
-        scan.agreeing >= scan.needed -> "Ready: hold still and capture."
-        scan.complete -> "Checking: ${scan.agreeing} of ${scan.needed} frames agree."
+        frame == null || scan == null || scan.display.isEmpty() ->
+            "Point the camera at the monitor's display."
+        frame.captured -> "Saved. Show the next reading to take another."
+        frame.ready -> "Ready: hold still and capture."
+        scan.fields.any { it.unreadable } -> "Part of the display can't be read; tilt away from any glare."
+        scan.complete -> "Checking: ${frame.agreeing} of ${frame.needed} frames agree."
         else -> {
             val (required, optional) = scan.fields.partition { it.required }
             "Required ${count(required)} · optional ${count(optional)}"
@@ -176,15 +160,23 @@ private fun status(scan: Scan?): String {
 }
 
 /** The live camera, with what it reads outlined, and the controls to keep a reading. */
+@OptIn(TransformExperimental::class)
 @Composable
-fun ScanScreen() {
+fun ScanScreen(
+    scanner: Scanner,
+    message: String?,
+    onMessage: (String) -> Unit,
+    onReadPhoto: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
-    val scanner = remember { Scanner() }
     val analysis = remember { Executors.newSingleThreadExecutor() }
-    var scan by remember { mutableStateOf<Scan?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
+    val preview = remember { PreviewView(context) }
+    var scanned by remember { mutableStateOf<Scanned?>(null) }
+
+    // Set from a tap on Capture until the next frame arrives, so a second tap
+    // can't land on a frame that predates the first.
+    var capturing by remember { mutableStateOf(false) }
     val controller = remember {
         LifecycleCameraController(context).apply {
             setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
@@ -202,34 +194,43 @@ fun ScanScreen() {
                 .build()
             imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
             val main = ContextCompat.getMainExecutor(context)
+            val transforms = ImageProxyTransformFactory().apply { isUsingRotationDegrees = true }
+            var frames = 0
             setImageAnalysisAnalyzer(analysis) { image ->
+                val fromFrame = transforms.getOutputTransform(image)
                 val result = image.use { runCatching { scanner.scanFrame(it.toFrame()) } }
-                result.onSuccess { main.execute { scan = it } }
+                result.onFailure { Log.w(TAG, "Frame scan failed", it) }
+                result.onSuccess { frame ->
+                    frames += 1
+                    if (frames % LOG_EVERY == 1) {
+                        val scan = frame.scan
+                        Log.d(
+                            TAG,
+                            "Scanned a ${scan.width}×${scan.height} frame: display " +
+                                "${if (scan.display.isEmpty()) "not found" else "found"}, " +
+                                "complete ${scan.complete}, agreeing ${frame.agreeing}/${frame.needed}",
+                        )
+                    }
+                    main.execute {
+                        scanned = Scanned(frame, fromFrame)
+                        capturing = false
+                    }
+                }
             }
         }
     }
     DisposableEffect(lifecycleOwner) {
+        preview.controller = controller
         controller.bindToLifecycle(lifecycleOwner)
         onDispose {
             controller.unbind()
             analysis.shutdown()
-            scanner.close()
-        }
-    }
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                message = withContext(Dispatchers.IO) { readPhoto(context, scanner, uri) }
-            }
         }
     }
 
     Box(Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { PreviewView(it).apply { this.controller = controller } },
-            modifier = Modifier.fillMaxSize(),
-        )
-        scan?.let { Overlay(it, Modifier.fillMaxSize()) }
+        AndroidView(factory = { preview }, modifier = Modifier.fillMaxSize())
+        scanned?.let { Overlay(it, preview, Modifier.fillMaxSize()) }
         Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
@@ -238,26 +239,24 @@ fun ScanScreen() {
                 modifier = Modifier.navigationBarsPadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(status(scan), style = MaterialTheme.typography.titleMedium)
+                Text(status(scanned?.frame), style = MaterialTheme.typography.titleMedium)
                 message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = {
-                        pickPhoto.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    }) {
-                        Text("Read a photo")
-                    }
+                    OutlinedButton(onClick = onReadPhoto) { Text("Read a photo") }
                     Button(
-                        enabled = scan?.let { it.agreeing >= it.needed } == true,
+                        enabled = scanned?.frame?.ready == true && !capturing,
                         onClick = {
-                            val record = scanner.capture(Readings.now())
-                            message = if (record == null) {
-                                "The frames stopped agreeing; hold still a moment."
-                            } else {
-                                Readings.append(context, record)
-                                "Saved: ${summary(record)}."
-                            }
+                            capturing = true
+                            val record = scanner.capture(Instant.now(), Readings.offsetSeconds())
+                            val order = scanned?.frame?.scan?.fields?.map { it.key }.orEmpty()
+                            onMessage(
+                                when {
+                                    record == null -> "Hold still a moment longer."
+                                    !Readings.append(context, record) ->
+                                        "Couldn't save: the app's storage isn't available."
+                                    else -> "Saved: ${summary(record, order)}."
+                                },
+                            )
                         },
                     ) {
                         Text("Capture")

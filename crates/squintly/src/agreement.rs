@@ -32,6 +32,11 @@ impl From<&Reading> for Seen {
 pub struct Agreement {
     needed: usize,
     run: Vec<Seen>,
+
+    /// Whether this run's reading has been taken. It can't be taken again
+    /// until the run breaks, so holding the phone still doesn't store it
+    /// twice.
+    taken: bool,
 }
 
 impl Agreement {
@@ -40,6 +45,7 @@ impl Agreement {
         Self {
             needed: needed.max(1),
             run: Vec::new(),
+            taken: false,
         }
     }
 
@@ -64,13 +70,17 @@ impl Agreement {
                     .is_some_and(|last| last.device == seen.device && last.values == seen.values);
                 if !continues {
                     self.run.clear();
+                    self.taken = false;
                 }
                 if self.run.len() == self.needed {
                     self.run.remove(0);
                 }
                 self.run.push(seen);
             }
-            None => self.run.clear(),
+            None => {
+                self.run.clear();
+                self.taken = false;
+            }
         }
     }
 
@@ -82,10 +92,19 @@ impl Agreement {
         self.push_seen(reading.filter(counts).map(Seen::from));
     }
 
-    /// The agreed reading, once enough frames agree: their shared values, and
-    /// each indicator as most of them saw it, since an icon may blink.
+    /// Whether this run's reading has been taken.
+    pub fn taken(&self) -> bool {
+        self.taken
+    }
+
+    /// The agreed reading, once enough frames agree and until it is taken:
+    /// their shared values, and each indicator as most of them saw it, since
+    /// an icon may blink.
     pub fn agreed(&self) -> Option<Seen> {
-        let last = self.run.last().filter(|_| self.run.len() >= self.needed)?;
+        let last = self
+            .run
+            .last()
+            .filter(|_| self.run.len() >= self.needed && !self.taken)?;
         let indicators = last
             .indicators
             .keys()
@@ -105,9 +124,18 @@ impl Agreement {
         })
     }
 
-    /// Forgets the run, as after a reading is taken.
+    /// Takes the agreed reading, if there is one. The same reading can't be
+    /// taken again until the run breaks.
+    pub fn take(&mut self) -> Option<Seen> {
+        let agreed = self.agreed()?;
+        self.taken = true;
+        Some(agreed)
+    }
+
+    /// Forgets the run.
     pub fn reset(&mut self) {
         self.run.clear();
+        self.taken = false;
     }
 }
 
@@ -164,6 +192,26 @@ mod tests {
         assert!(agreement.agreed().unwrap().indicators["high"]);
         agreement.push_seen(seen(150, false));
         assert!(!agreement.agreed().unwrap().indicators["high"]);
+    }
+
+    #[test]
+    fn a_reading_is_taken_once_per_run() {
+        let mut agreement = Agreement::new(2);
+        agreement.push_seen(seen(120, false));
+        agreement.push_seen(seen(120, false));
+        assert!(agreement.take().is_some());
+        agreement.push_seen(seen(120, false));
+        agreement.push_seen(seen(120, false));
+        assert!(agreement.taken());
+        assert_eq!(
+            agreement.take(),
+            None,
+            "holding still doesn't take it again"
+        );
+        agreement.push_seen(None);
+        agreement.push_seen(seen(120, false));
+        agreement.push_seen(seen(120, false));
+        assert!(agreement.take().is_some(), "after the run breaks, it can");
     }
 
     #[test]
