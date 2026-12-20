@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## <span id="0-1-0" /> [0.1.0](https://github.com/kroeplex/squintly/releases/tag/0.1.0) - 2026-12-20
+
+### Changes
+
+* Add the Apache 2.0 license
+* Read a blood pressure monitor's display from a photo ([#1](https://github.com/kroeplex/squintly/pull/1))
+* Give the phone apps a scanner that waits for frames to agree ([#2](https://github.com/kroeplex/squintly/pull/2))
+* Read the monitor live through an Android app ([#3](https://github.com/kroeplex/squintly/pull/3))
+
 ### Screenshots
 
 The Android app on an emulator, after **Read a photo** saved sample `07`'s
