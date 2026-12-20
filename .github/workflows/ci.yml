@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # With no toolchain named, rustup installs the one rust-toolchain.toml
+      # names, with its components.
+      - &toolchain
+        name: Install the Rust toolchain
+        run: rustup toolchain install --profile minimal
+      - run: cargo fmt --all -- --check
+
+  rust:
+    name: clippy, test
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - *toolchain
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --workspace
