@@ -60,8 +60,9 @@ fn rect(image: &mut RgbImage, r: &Rect, color: Rgb<u8>) {
 }
 
 /// Writes the photo with the display outlined, and the head-on display with
-/// every segment marked (green lit, red unlit, magenta hidden by glare) and
-/// every indicator boxed where it was checked (green shown, orange not).
+/// every digit boxed (magenta under glare, blue otherwise) and its segments
+/// marked (green lit, red unlit), and every indicator boxed where it was
+/// checked (green shown, orange not).
 fn write_debug(
     dir: &Path,
     stem: &str,
@@ -80,17 +81,17 @@ fn write_debug(
     let mut display = image::DynamicImage::ImageLuma8(reading.display.clone()).to_rgb8();
     for field in reading.fields.values() {
         for digit in &field.digits {
-            rect(&mut display, &digit.cell, BLUE);
+            rect(
+                &mut display,
+                &digit.cell,
+                if digit.obscured { MAGENTA } else { BLUE },
+            );
             for (segment, (a, b)) in digit
                 .segments
                 .iter()
                 .zip(segment_lines(&digit.cell, field.stroke))
             {
-                let color = match (segment.obscured, segment.lit) {
-                    (true, _) => MAGENTA,
-                    (false, true) => GREEN,
-                    (false, false) => RED,
-                };
+                let color = if segment.lit { GREEN } else { RED };
                 line(&mut display, a, b, color);
             }
         }
@@ -116,7 +117,7 @@ fn write_debug(
 #[derive(Serialize)]
 struct Line<'a> {
     photo: String,
-    taken: Option<&'a str>,
+    taken: Option<String>,
 
     #[serde(flatten)]
     reading: Option<&'a Reading>,
@@ -149,7 +150,11 @@ fn read_photos(photos: &[PathBuf], debug: Option<&Path>) -> anyhow::Result<usize
         failures += usize::from(result.is_err());
         let line = Line {
             photo: path.display().to_string(),
-            taken: loaded.as_ref().ok().and_then(|p| p.taken.as_deref()),
+            taken: loaded
+                .as_ref()
+                .ok()
+                .and_then(|p| p.taken)
+                .map(|t| t.to_string()),
             reading: result.as_ref().ok(),
             error: result.as_ref().err().cloned(),
         };

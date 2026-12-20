@@ -1,0 +1,21 @@
+[package]
+name = "squintly-ffi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "squintly's interface for the phone apps, through UniFFI"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "squintly_ffi"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+squintly.workspace = true
+time.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+image.workspace = true

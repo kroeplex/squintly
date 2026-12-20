@@ -7,14 +7,14 @@ use image::imageops::{FilterType, resize};
 use imageproc::filter::gaussian_blur_f32;
 use serde::Serialize;
 
-use crate::geometry::Point;
+use crate::geometry::{Homography, Point};
 use crate::profile::{NumberField, Profile, Rect};
 use crate::rectify::{bilinear, rectify};
 use crate::segments::{Pattern, SEGMENTS, background_points, decode, segment_lines};
 use crate::window::find_window;
 
-/// The size, in pixels along its longer side, the photo is shrunk to before
-/// looking for the display.
+/// The size, in pixels along its longer side, a photo larger than this is
+/// shrunk to before looking for the display.
 const SEARCH_SIZE: u32 = 800;
 
 /// The least [`edge_support`](crate::window::edge_support) a window needs.
@@ -35,12 +35,14 @@ const MIN_CONTRAST: f64 = 15.0;
 /// across an empty field doesn't read as digits.
 const SHOWN_FRACTION: f64 = 0.4;
 
-/// A segment lighter than its own digit's background by at least this fraction
-/// of how dark the display's lit segments typically are is taken to be under
-/// glare. It may be lit, so its field can't be read: one lost segment can turn
-/// a digit into another valid one, such as an 8 into a 0. Unlit segments on the
-/// samples come out at most about a fifth that light.
-const OBSCURED_FRACTION: f64 = 0.5;
+/// How much brighter, in gray levels, part of a digit must be than it should
+/// be for the digit to count as under glare. Glare can hide a lit segment, or
+/// lift the gaps a digit's segments are judged against, and either can turn a
+/// digit into another valid one, such as an 8 into a 0. So a glared digit's
+/// field can't be read. See [`DigitSample::glared`] for what is compared. On
+/// the samples, glare-free digits come to at most 28 levels; glare stands 60
+/// or more above the gaps even on the brightest one.
+const GLARE: f64 = 40.0;
 
 /// An indicator is shown when it is darker than its surroundings by at least
 /// this fraction of how dark the display's lit segments typically are. Icons
@@ -53,9 +55,6 @@ pub struct SegmentLook {
     /// How much darker than its digit's background, in gray levels.
     pub darkness: f64,
     pub lit: bool,
-
-    /// Whether glare hides the segment. See `OBSCURED_FRACTION`.
-    pub obscured: bool,
 }
 
 /// What one digit position looked like.
@@ -64,6 +63,9 @@ pub struct DigitLook {
     /// Where the digit was read, in display units, after alignment.
     pub cell: Rect,
     pub segments: [SegmentLook; SEGMENTS],
+
+    /// Whether glare hides part of the digit. See `GLARE`.
+    pub obscured: bool,
 }
 
 /// What reading one field found.
@@ -84,6 +86,29 @@ pub struct FieldLook {
     pub value: FieldValue,
     pub stroke: f64,
     pub digits: Vec<DigitLook>,
+}
+
+impl FieldLook {
+    /// The smallest rectangle holding all of the field's digits, in display
+    /// units.
+    pub fn bounds(&self) -> Rect {
+        self.digits.iter().fold(
+            Rect::new(
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |r, d| {
+                Rect::new(
+                    r.left.min(d.cell.left),
+                    r.top.min(d.cell.top),
+                    r.right.max(d.cell.right),
+                    r.bottom.max(d.cell.bottom),
+                )
+            },
+        )
+    }
 }
 
 /// Everything read from one photo.
@@ -107,6 +132,10 @@ pub struct Reading {
     /// The display window's corners in the photo, clockwise from top-left.
     pub window: [Point; 4],
 
+    /// The map from display units to the photo's pixels.
+    #[serde(skip)]
+    pub to_photo: Homography,
+
     /// What was seen of each field, by key, for drawing and debugging.
     #[serde(skip)]
     pub fields: BTreeMap<String, FieldLook>,
@@ -119,6 +148,20 @@ pub struct Reading {
     /// The display, resampled head-on at one pixel per display unit.
     #[serde(skip)]
     pub display: GrayImage,
+}
+
+impl Reading {
+    /// Where the corners of `area`, in display units, lie in the photo,
+    /// clockwise from top-left.
+    pub fn outline(&self, area: &Rect) -> [Point; 4] {
+        [
+            Point::new(area.left, area.top),
+            Point::new(area.right, area.top),
+            Point::new(area.right, area.bottom),
+            Point::new(area.left, area.bottom),
+        ]
+        .map(|p| self.to_photo.apply(p))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,29 +187,72 @@ fn mean(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     (count > 0).then(|| sum / count as f64)
 }
 
-/// The mean of `flat` at points spread along the middle of the segment from
-/// `a` to `b`, away from its ends where neighbouring segments come close.
-fn segment_mean(flat: &GrayImage, a: Point, b: Point) -> Option<f64> {
-    const STEPS: usize = 7;
-    mean(
-        (0..STEPS)
-            .filter_map(|i| bilinear(flat, a.lerp(b, 0.2 + 0.6 * i as f64 / (STEPS - 1) as f64))),
-    )
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied()
 }
 
-/// The digit in `cell`: its background brightness, and each segment's mean.
-fn measure_digit(flat: &GrayImage, cell: &Rect, stroke: f64) -> Option<(f64, [f64; SEGMENTS])> {
-    let background = mean(
-        background_points(cell, stroke)
-            .into_iter()
-            .filter_map(|p| bilinear(flat, p)),
-    )?;
-    let lines = segment_lines(cell, stroke);
-    let mut means = [0.0; SEGMENTS];
-    for (mean, (a, b)) in means.iter_mut().zip(lines) {
-        *mean = segment_mean(flat, a, b)?;
+/// Samples of `flat` spread along the middle of the segment from `a` to `b`,
+/// away from its ends where neighbouring segments come close.
+fn segment_samples(flat: &GrayImage, a: Point, b: Point) -> Vec<f64> {
+    const STEPS: usize = 7;
+    (0..STEPS)
+        .filter_map(|i| bilinear(flat, a.lerp(b, 0.2 + 0.6 * i as f64 / (STEPS - 1) as f64)))
+        .collect()
+}
+
+/// What sampling one digit found.
+#[derive(Clone, Copy, Debug)]
+struct DigitSample {
+    /// Each segment's darkness against the digit's background: the mean of
+    /// its gaps.
+    darkness: [f64; SEGMENTS],
+
+    /// The brightest sampled point, gap or segment.
+    brightest: f64,
+
+    /// The median of the gaps' samples.
+    gap: f64,
+
+    /// The darkest of the gaps' samples.
+    darkest_gap: f64,
+}
+
+impl DigitSample {
+    /// Whether glare hides part of the digit, in a field whose digits' gaps
+    /// are typically `field_gap` bright. Glare shows as any of: a point
+    /// brighter than the digit's gaps (a spot over a segment or a few gaps);
+    /// the gaps' median above their darkest point (a spot over most of the
+    /// gaps); or the gaps above the field's other digits' (a spot over the
+    /// whole digit, which would otherwise read as blank). See `GLARE`.
+    fn glared(&self, field_gap: f64) -> bool {
+        self.brightest - self.gap >= GLARE
+            || self.gap - self.darkest_gap >= GLARE
+            || self.gap - field_gap >= GLARE
     }
-    Some((background, means))
+}
+
+/// Samples the digit in `cell`, or `None` if any part of it is off the display.
+fn sample_digit(flat: &GrayImage, cell: &Rect, stroke: f64) -> Option<DigitSample> {
+    let gaps: Vec<f64> = background_points(cell, stroke)
+        .into_iter()
+        .map(|p| bilinear(flat, p))
+        .collect::<Option<_>>()?;
+    let background = mean(gaps.iter().copied())?;
+    let darkest_gap = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut brightest = gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut darkness = [0.0; SEGMENTS];
+    for (d, (a, b)) in darkness.iter_mut().zip(segment_lines(cell, stroke)) {
+        let samples = segment_samples(flat, a, b);
+        *d = background - mean(samples.iter().copied())?;
+        brightest = samples.iter().copied().fold(brightest, f64::max);
+    }
+    Some(DigitSample {
+        darkness,
+        brightest,
+        gap: median(gaps)?,
+        darkest_gap,
+    })
 }
 
 /// How well `field`'s digits sit at `cells`: the total darkness of its
@@ -174,8 +260,8 @@ fn measure_digit(flat: &GrayImage, cell: &Rect, stroke: f64) -> Option<(f64, [f6
 fn alignment_score(flat: &GrayImage, cells: &[Rect], stroke: f64) -> f64 {
     cells
         .iter()
-        .filter_map(|cell| measure_digit(flat, cell, stroke))
-        .map(|(background, means)| means.iter().map(|m| (background - m).max(0.0)).sum::<f64>())
+        .filter_map(|cell| sample_digit(flat, cell, stroke))
+        .map(|sample| sample.darkness.iter().map(|d| d.max(0.0)).sum::<f64>())
         .sum()
 }
 
@@ -205,27 +291,25 @@ fn alignment(flat: &GrayImage, field: &NumberField) -> (f64, f64) {
         .map_or((0.0, 0.0), |(_, shift)| shift)
 }
 
-/// Each of `field`'s digit cells, shifted by `shift`, with each segment's
-/// darkness.
+/// Each of `field`'s digit cells, shifted by `shift`, with what sampling it
+/// found. A digit partly off the display counts as unlit.
 fn measure_field(
     flat: &GrayImage,
     field: &NumberField,
     shift: (f64, f64),
-) -> Vec<(Rect, [f64; SEGMENTS])> {
+) -> Vec<(Rect, DigitSample)> {
     shifted(field, shift)
         .into_iter()
         .map(|cell| {
-            let darkness = measure_digit(flat, &cell, field.stroke)
-                .map(|(background, means)| means.map(|m| background - m))
-                .unwrap_or([0.0; SEGMENTS]);
-            (cell, darkness)
+            let sample = sample_digit(flat, &cell, field.stroke).unwrap_or(DigitSample {
+                darkness: [0.0; SEGMENTS],
+                brightest: 0.0,
+                gap: 0.0,
+                darkest_gap: 0.0,
+            });
+            (cell, sample)
         })
         .collect()
-}
-
-fn median(mut values: Vec<f64>) -> Option<f64> {
-    values.sort_by(f64::total_cmp);
-    values.get(values.len() / 2).copied()
 }
 
 /// Where a field's segment darknesses split into unlit and lit: the middle of
@@ -246,7 +330,7 @@ fn split(values: &[f64]) -> Option<(f64, f64)> {
 /// Decodes a field's digits, given which of their segments are lit and which
 /// glare hides.
 fn field_value(field: &NumberField, digits: &[DigitLook]) -> FieldValue {
-    let obscured = digits.iter().any(|d| d.segments.iter().any(|s| s.obscured));
+    let obscured = digits.iter().any(|d| d.obscured);
     let patterns: Vec<Pattern> = digits
         .iter()
         .map(|d| {
@@ -285,7 +369,7 @@ struct Measured<'a> {
     /// How far the field's digits sit from where the profile puts them.
     shift: (f64, f64),
 
-    digits: Vec<(Rect, [f64; SEGMENTS])>,
+    digits: Vec<(Rect, DigitSample)>,
 
     /// Where its segment darknesses split into unlit and lit. See [`split`].
     split: Option<(f64, f64)>,
@@ -306,23 +390,25 @@ impl Measured<'_> {
         self.shift.0.abs() >= limit || self.shift.1.abs() >= limit
     }
 
+    /// What the field shows, on a display whose lit segments are typically
+    /// `lit_darkness` dark.
     fn look(&self, lit_darkness: f64) -> FieldLook {
         let shown = self.shown(lit_darkness);
         let threshold = self
             .split
             .filter(|_| shown)
             .map_or(f64::INFINITY, |(threshold, _)| threshold);
-        let glare = (OBSCURED_FRACTION * lit_darkness).max(2.0 * MIN_CONTRAST);
+        let field_gap = median(self.digits.iter().map(|(_, d)| d.gap).collect()).unwrap_or(0.0);
         let digits: Vec<DigitLook> = self
             .digits
             .iter()
-            .map(|(cell, darkness)| DigitLook {
+            .map(|(cell, sample)| DigitLook {
                 cell: *cell,
-                segments: darkness.map(|d| SegmentLook {
+                segments: sample.darkness.map(|d| SegmentLook {
                     darkness: d,
                     lit: d >= threshold,
-                    obscured: d <= -glare,
                 }),
+                obscured: sample.glared(field_gap),
             })
             .collect();
         let value = if shown && self.at_limit() {
@@ -341,7 +427,10 @@ impl Measured<'_> {
 fn measure<'a>(flat: &GrayImage, field: &'a NumberField) -> Measured<'a> {
     let shift = alignment(flat, field);
     let digits = measure_field(flat, field, shift);
-    let darknesses: Vec<f64> = digits.iter().flat_map(|(_, d)| d.iter().copied()).collect();
+    let darknesses: Vec<f64> = digits
+        .iter()
+        .flat_map(|(_, sample)| sample.darkness.iter().copied())
+        .collect();
     Measured {
         field,
         shift,
@@ -420,7 +509,7 @@ fn is_complete(profile: &Profile, values: &BTreeMap<String, u32>) -> bool {
 
 /// Reads `photo` as a display of the device `profile` describes.
 pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> {
-    let scale = f64::from(photo.width().max(photo.height())) / f64::from(SEARCH_SIZE);
+    let scale = (f64::from(photo.width().max(photo.height())) / f64::from(SEARCH_SIZE)).max(1.0);
     let small = resize(
         photo,
         (f64::from(photo.width()) / scale).round() as u32,
@@ -431,13 +520,37 @@ pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> 
         .filter(|w| w.support >= MIN_WINDOW_SUPPORT)
         .ok_or(ReadError::NoDisplay)?;
     let corners = window.corners.map(|p| Point::new(p.x * scale, p.y * scale));
-    let flat = rectify(
-        photo,
-        corners,
-        profile.width.round() as u32,
-        profile.height.round() as u32,
-    )
-    .ok_or(ReadError::NoDisplay)?;
+    let (width, height) = (profile.width.round() as u32, profile.height.round() as u32);
+    let display = [
+        Point::new(0.0, 0.0),
+        Point::new(f64::from(width), 0.0),
+        Point::new(f64::from(width), f64::from(height)),
+        Point::new(0.0, f64::from(height)),
+    ];
+    let to_photo = Homography::from_quads(display, corners).ok_or(ReadError::NoDisplay)?;
+
+    // A photo with more than about one pixel per display unit is shrunk
+    // before sampling, which averages its pixels together. Sampling it point
+    // by point would pick up specks of texture that the reading reads as
+    // glare.
+    let across = (corners[0].distance(corners[1]) + corners[3].distance(corners[2])) / 2.0;
+    let shrink = f64::from(width) / across;
+    let flat = if shrink < 1.0 {
+        let shrunk = resize(
+            photo,
+            (f64::from(photo.width()) * shrink).round() as u32,
+            (f64::from(photo.height()) * shrink).round() as u32,
+            FilterType::Triangle,
+        );
+        let to_shrunk = Homography::from_quads(
+            display,
+            corners.map(|p| Point::new(p.x * shrink, p.y * shrink)),
+        )
+        .ok_or(ReadError::NoDisplay)?;
+        rectify(&shrunk, &to_shrunk, width, height)
+    } else {
+        rectify(photo, &to_photo, width, height)
+    };
     let measured: Vec<Measured> = profile
         .fields
         .iter()
@@ -491,6 +604,7 @@ pub fn read(photo: &GrayImage, profile: &Profile) -> Result<Reading, ReadError> 
         indicators,
         complete,
         window: corners,
+        to_photo,
         fields,
         indicator_shift: (dx, dy),
         display: flat,
@@ -502,20 +616,16 @@ mod tests {
     use super::*;
     use crate::profile::omron_upper_arm;
 
-    /// A digit with the segments in `lit` lit, and the one at `obscured`, if
-    /// any, under glare.
-    fn digit(lit: &str, obscured: Option<char>) -> DigitLook {
-        let segments = std::array::from_fn(|i| {
-            let name = char::from(b'a' + i as u8);
-            SegmentLook {
-                darkness: 0.0,
-                lit: lit.contains(name),
-                obscured: obscured == Some(name),
-            }
+    /// A clear digit with the segments in `lit` lit.
+    fn digit(lit: &str) -> DigitLook {
+        let segments = std::array::from_fn(|i| SegmentLook {
+            darkness: 0.0,
+            lit: lit.contains(char::from(b'a' + i as u8)),
         });
         DigitLook {
             cell: Rect::new(0.0, 0.0, 1.0, 1.0),
             segments,
+            obscured: false,
         }
     }
 
@@ -527,114 +637,135 @@ mod tests {
             .unwrap()
     }
 
-    fn value_of(digits: &[(&str, Option<char>)]) -> FieldValue {
-        let digits: Vec<DigitLook> = digits
-            .iter()
-            .map(|&(lit, obscured)| digit(lit, obscured))
-            .collect();
+    fn value_of(digits: &[&str]) -> FieldValue {
+        let digits: Vec<DigitLook> = digits.iter().map(|lit| digit(lit)).collect();
         field_value(&systolic(), &digits)
     }
 
     #[test]
     fn reads_digits_after_leading_blanks() {
+        assert_eq!(value_of(&["", "abcdfg", "abdeg"]), FieldValue::Number(92));
         assert_eq!(
-            value_of(&[("", None), ("abcdfg", None), ("abdeg", None)]),
-            FieldValue::Number(92)
-        );
-        assert_eq!(
-            value_of(&[("bc", None), ("abcf", None), ("abcdefg", None)]),
+            value_of(&["bc", "abcf", "abcdefg"]),
             FieldValue::Number(178)
         );
     }
 
     #[test]
     fn all_blank_is_blank() {
-        assert_eq!(
-            value_of(&[("", None), ("", None), ("", None)]),
-            FieldValue::Blank
-        );
+        assert_eq!(value_of(&["", "", ""]), FieldValue::Blank);
     }
 
     #[test]
     fn blank_between_digits_is_unreadable() {
-        assert_eq!(
-            value_of(&[("bc", None), ("", None), ("abcdefg", None)]),
-            FieldValue::Unreadable
-        );
+        assert_eq!(value_of(&["bc", "", "abcdefg"]), FieldValue::Unreadable);
     }
 
     #[test]
     fn pattern_that_is_no_digit_is_unreadable() {
-        assert_eq!(
-            value_of(&[("", None), ("ag", None), ("abcdefg", None)]),
-            FieldValue::Unreadable
-        );
+        assert_eq!(value_of(&["", "ag", "abcdefg"]), FieldValue::Unreadable);
     }
 
     #[test]
     fn number_out_of_range_is_unreadable() {
+        assert_eq!(value_of(&["", "", "abcdefg"]), FieldValue::Unreadable);
         assert_eq!(
-            value_of(&[("", None), ("", None), ("abcdefg", None)]),
-            FieldValue::Unreadable
-        );
-        assert_eq!(
-            value_of(&[("abcdg", None), ("abcdefg", None), ("abcdefg", None)]),
+            value_of(&["abcdg", "abcdefg", "abcdefg"]),
             FieldValue::Unreadable
         );
     }
 
     #[test]
-    fn obscured_segment_makes_field_unreadable() {
+    fn obscured_digit_makes_field_unreadable() {
         // An 8 whose middle segment is lost to glare would otherwise read as
         // a 0, and the field as 120 rather than 128.
-        assert_eq!(
-            value_of(&[("bc", None), ("abdeg", None), ("abcdef", Some('g'))]),
-            FieldValue::Unreadable
-        );
+        let mut digits: Vec<DigitLook> = ["bc", "abdeg", "abcdef"]
+            .iter()
+            .map(|lit| digit(lit))
+            .collect();
+        assert_eq!(field_value(&systolic(), &digits), FieldValue::Number(120));
+        digits[2].obscured = true;
+        assert_eq!(field_value(&systolic(), &digits), FieldValue::Unreadable);
+    }
+
+    /// The systolic field measured showing 120 (a 1, a 2 and a 0), shifted by
+    /// `shift`, its gaps all 150 bright but for the last digit's `last`.
+    fn measured_120(field: &NumberField, shift: (f64, f64), last: DigitSample) -> Measured<'_> {
+        let darkness = [
+            [0.0, 80.0, 80.0, 0.0, 0.0, 0.0, 0.0],
+            [80.0, 80.0, 0.0, 80.0, 80.0, 0.0, 80.0],
+        ];
+        let clear = |darkness| DigitSample {
+            darkness,
+            brightest: 150.0,
+            gap: 150.0,
+            darkest_gap: 150.0,
+        };
+        let samples = [clear(darkness[0]), clear(darkness[1]), last];
+        Measured {
+            field,
+            shift,
+            digits: field.digits.iter().copied().zip(samples).collect(),
+            split: Some((40.0, 80.0)),
+        }
+    }
+
+    /// A clear 0, whose gaps are `gap` bright, their darkest `darkest_gap`,
+    /// and whose brightest point is `brightest`.
+    fn zero(brightest: f64, gap: f64, darkest_gap: f64) -> DigitSample {
+        DigitSample {
+            darkness: [80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 0.0],
+            brightest,
+            gap,
+            darkest_gap,
+        }
     }
 
     #[test]
     fn faint_field_is_not_shown() {
         let field = systolic();
         let measured = Measured {
-            field: &field,
-            shift: (0.0, 0.0),
-            digits: Vec::new(),
             split: Some((10.0, 20.0)),
+            ..measured_120(&field, (0.0, 0.0), zero(150.0, 150.0, 150.0))
         };
         assert!(!measured.shown(100.0));
         assert!(measured.shown(40.0));
     }
 
     #[test]
+    fn glare_in_a_digit_makes_its_field_unreadable() {
+        let field = systolic();
+        let value = |last| measured_120(&field, (0.0, 0.0), last).look(80.0).value;
+        assert_eq!(value(zero(170.0, 155.0, 140.0)), FieldValue::Number(120));
+        assert_eq!(
+            value(zero(150.0 + GLARE, 150.0, 150.0)),
+            FieldValue::Unreadable,
+            "a bright spot"
+        );
+        assert_eq!(
+            value(zero(255.0, 255.0, 255.0 - GLARE)),
+            FieldValue::Unreadable,
+            "most gaps lit up"
+        );
+        assert_eq!(
+            value(zero(150.0 + GLARE, 150.0 + GLARE, 150.0 + GLARE)),
+            FieldValue::Unreadable,
+            "the whole digit lit up"
+        );
+    }
+
+    #[test]
     fn fit_at_the_search_limit_is_unreadable() {
         let field = systolic();
-
-        // 120, as segment darknesses: a 1, a 2 and a 0.
-        let darkness = [
-            [0.0, 80.0, 80.0, 0.0, 0.0, 0.0, 0.0],
-            [80.0, 80.0, 0.0, 80.0, 80.0, 0.0, 80.0],
-            [80.0, 80.0, 80.0, 80.0, 80.0, 80.0, 0.0],
-        ];
-        let measured = |shift| Measured {
-            field: &field,
-            shift,
-            digits: field.digits.iter().copied().zip(darkness).collect(),
-            split: Some((40.0, 80.0)),
+        let at = |shift| {
+            measured_120(&field, shift, zero(150.0, 150.0, 150.0))
+                .look(80.0)
+                .value
         };
         let limit = f64::from(MAX_SHIFT);
-        assert_eq!(
-            measured((0.0, limit - 2.0)).look(80.0).value,
-            FieldValue::Number(120)
-        );
-        assert_eq!(
-            measured((0.0, limit)).look(80.0).value,
-            FieldValue::Unreadable
-        );
-        assert_eq!(
-            measured((-limit, 0.0)).look(80.0).value,
-            FieldValue::Unreadable
-        );
+        assert_eq!(at((0.0, limit - 2.0)), FieldValue::Number(120));
+        assert_eq!(at((0.0, limit)), FieldValue::Unreadable);
+        assert_eq!(at((-limit, 0.0)), FieldValue::Unreadable);
     }
 
     fn values(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {

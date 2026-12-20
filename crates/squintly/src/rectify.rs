@@ -22,25 +22,13 @@ pub fn bilinear(gray: &GrayImage, p: Point) -> Option<f64> {
     })
 }
 
-/// The `width` × `height` image whose corners are `corners` (clockwise from
-/// top-left) in `gray`. Pixels that fall off `gray` are black.
-pub fn rectify(
-    gray: &GrayImage,
-    corners: [Point; 4],
-    width: u32,
-    height: u32,
-) -> Option<GrayImage> {
-    let (w, h) = (f64::from(width), f64::from(height));
-    let target = [
-        Point::new(0.0, 0.0),
-        Point::new(w, 0.0),
-        Point::new(w, h),
-        Point::new(0.0, h),
-    ];
-    let to_photo = Homography::from_quads(target, corners)?;
-    Some(GrayImage::from_fn(width, height, |x, y| {
+/// The `width` × `height` image of `gray` that `to_photo` maps onto it: each
+/// pixel's center, mapped into `gray`, is sampled there. Pixels that fall off
+/// `gray` are black.
+pub fn rectify(gray: &GrayImage, to_photo: &Homography, width: u32, height: u32) -> GrayImage {
+    GrayImage::from_fn(width, height, |x, y| {
         let p = to_photo.apply(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
         let value = bilinear(gray, Point::new(p.x - 0.5, p.y - 0.5)).unwrap_or(0.0);
         Luma([value.round() as u8])
-    }))
+    })
 }

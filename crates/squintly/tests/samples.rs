@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use image::{GrayImage, Luma};
 use serde::Deserialize;
-use squintly::geometry::{Homography, Point};
-use squintly::profile::{Profile, omron_upper_arm};
+use squintly::geometry::Point;
+use squintly::profile::omron_upper_arm;
 use squintly::read::{Reading, read};
 use squintly::segments::segment_lines;
 
@@ -54,23 +54,18 @@ fn reads_every_omron_sample() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Where the middle segment of `key`'s last digit lies in the photo `reading`
-/// came from, and roughly how many pixels a segment's thickness spans there.
-fn middle_segment(reading: &Reading, profile: &Profile, key: &str) -> (Point, f64) {
+/// Where the middle of segment `segment` of `key`'s digit `digit` lies in the
+/// photo `reading` came from, and how many pixels the field's segment
+/// thickness spans there.
+fn segment_middle(reading: &Reading, key: &str, digit: usize, segment: usize) -> (Point, f64) {
     let field = &reading.fields[key];
-    let cell = field.digits.last().unwrap().cell;
-    let (a, b) = segment_lines(&cell, field.stroke)[6];
-    let (w, h) = (profile.width, profile.height);
-    let display = [
-        Point::new(0.0, 0.0),
-        Point::new(w, 0.0),
-        Point::new(w, h),
-        Point::new(0.0, h),
-    ];
-    let to_photo = Homography::from_quads(display, reading.window).unwrap();
+    let cell = field.digits[digit].cell;
+    let (a, b) = segment_lines(&cell, field.stroke)[segment];
     let middle = a.lerp(b, 0.5);
-    let center = to_photo.apply(middle);
-    let edge = to_photo.apply(Point::new(middle.x, middle.y + field.stroke));
+    let center = reading.to_photo.apply(middle);
+    let edge = reading
+        .to_photo
+        .apply(Point::new(middle.x, middle.y + field.stroke));
     (center, center.distance(edge))
 }
 
@@ -83,22 +78,67 @@ fn paint_glare(photo: &mut GrayImage, center: Point, radius: f64) {
     }
 }
 
-/// Glare over the middle segment of an 8 would leave a valid 0. The field has
-/// to come out unreadable rather than eight lower.
+/// What reading `photo` with glare over it got wrong: any value that differs
+/// from the glare-free reading `clear`.
+fn misreads(photo: &GrayImage, clear: &Reading, what: &str) -> Vec<String> {
+    let glared = read(photo, &omron_upper_arm()).unwrap();
+    glared
+        .values
+        .iter()
+        .filter(|&(key, value)| clear.values.get(key) != Some(value))
+        .map(|(key, value)| {
+            format!(
+                "{what}: {key} read {value}, not {:?} (complete {})",
+                clear.values.get(key),
+                glared.complete
+            )
+        })
+        .collect()
+}
+
+/// Glare can hide a lit segment, or light up an unlit one's surroundings, and
+/// either can turn a digit into another valid one: an 8 into a 0, a 2 into an
+/// 8. Whatever it covers, a field has to come out right or unreadable, never
+/// as another number. White discs of a range of sizes, over each segment of a
+/// field's last digit, and over the whole of its first, stand in for glare.
 #[test]
-fn glare_over_a_lit_segment_makes_its_field_unreadable() {
-    let profile = omron_upper_arm();
-    for (name, key) in [("03.jpg", "pulse"), ("08.jpg", "systolic")] {
-        let mut photo = load(name);
-        let clear = read(&photo, &profile).unwrap();
-        let (center, stroke) = middle_segment(&clear, &profile, key);
-        paint_glare(&mut photo, center, 1.2 * stroke);
-        let glared = read(&photo, &profile).unwrap();
-        assert!(
-            glared.unreadable.iter().any(|k| k == key) && !glared.complete,
-            "{name}: read {:?} under glare, unreadable {:?}",
-            glared.values,
-            glared.unreadable
-        );
+fn glare_never_reads_as_another_number() {
+    let fields = [
+        ("03.jpg", "pulse"),
+        ("07.jpg", "irregular_heartbeats"),
+        ("08.jpg", "systolic"),
+        ("07.jpg", "pulse"),
+        ("01.jpg", "diastolic"),
+    ];
+    let mut failures = Vec::new();
+    for (name, key) in fields {
+        let photo = load(name);
+        let clear = read(&photo, &omron_upper_arm()).unwrap();
+        let last = clear.fields[key].digits.len() - 1;
+        for segment in 0..7 {
+            let (center, stroke) = segment_middle(&clear, key, last, segment);
+            for radius in [0.6, 1.0, 1.5] {
+                let mut glared = photo.clone();
+                paint_glare(&mut glared, center, radius * stroke);
+                let what = format!("{name} {key}, segment {segment}, radius {radius}");
+                failures.extend(misreads(&glared, &clear, &what));
+            }
+        }
+        if last > 0 {
+            let cell = clear.fields[key].digits[0].cell;
+            let center = clear.to_photo.apply(Point::new(
+                (cell.left + cell.right) / 2.0,
+                (cell.top + cell.bottom) / 2.0,
+            ));
+            let corner = clear.to_photo.apply(Point::new(cell.left, cell.top));
+            let mut glared = photo.clone();
+            paint_glare(&mut glared, center, center.distance(corner));
+            failures.extend(misreads(
+                &glared,
+                &clear,
+                &format!("{name} {key}, first digit"),
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
